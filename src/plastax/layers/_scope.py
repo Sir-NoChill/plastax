@@ -20,8 +20,6 @@ from typing import TYPE_CHECKING, Any, Literal
 import jax
 import numpy as np
 
-from plastax import topo
-from plastax._types import Propagation
 from plastax.layers._module import BuildError, _show
 from plastax.layers._record import Record
 from plastax.layers._resolve import PolicyTable, _same, resolve
@@ -92,44 +90,6 @@ class Send:
 
 
 @dataclass(frozen=True)
-class Schedule:
-    """When each unit of one unit policy can be written in a pass.
-
-    Under a layout nothing moves, so a unit's level is fixed and known when the
-    step is compiled. A pass that walks the levels then computes each unit's
-    `apply` once, at its own level, and not at every level.
-
-    Attributes:
-        at_level: For each level, the runs of the policy's units on it.
-        any_level: The runs whose level is not known when the step is compiled:
-            a block of units on several levels, and the free unit slots of a
-            network with a unit capacity. They are computed at every level and
-            the level column decides, as before.
-    """
-
-    at_level: tuple[tuple[Span, ...], ...]
-    any_level: tuple[Span, ...]
-
-    def spans(self, level: int | None) -> tuple[Span, ...]:
-        """The runs to compute at one level, or at all of them.
-
-        Args:
-            level: The level being finalized, or None for a pass with no
-                levels, which computes every unit of the policy once.
-
-        Returns:
-            The runs, in ascending order.
-        """
-        if level is None:
-            known = [span for spans in self.at_level for span in spans]
-        elif 0 <= level < len(self.at_level):
-            known = list(self.at_level[level])
-        else:
-            known = []
-        return _joined([*known, *self.any_level])
-
-
-@dataclass(frozen=True)
 class Pass:
     """The forward or the backward pass of a network, policy by policy.
 
@@ -144,14 +104,11 @@ class Pass:
             into and the runs of slots that send. A connection policy sent to
             units of two groups is listed once for each.
         units: Each unit policy with its units, and the accumulator it reads.
-        schedules: For each entry of `units`, when its units can be written;
-            None for a network with no layout, whose levels may move.
     """
 
     combines: tuple[Any, ...]
     sends: tuple[Send, ...]
     units: tuple[tuple[UnitScope, int], ...]
-    schedules: tuple[Schedule, ...] | None = None
 
     @property
     def whole(self) -> bool:
@@ -425,8 +382,8 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
 
     # The unit ids of no block: the network's.
     in_blocks = _joined(list(layout.unit_runs))
-    cuts = [0, *(cut for span in in_blocks for cut in span), static.num_units]
-    outside = [(cuts[k], cuts[k + 1]) for k in range(0, len(cuts), 2)]
+    edges = [0, *(edge for span in in_blocks for edge in span), static.num_units]
+    outside = [(edges[k], edges[k + 1]) for k in range(0, len(edges), 2)]
     num_buckets = len(static.level_capacities)
 
     def unit_cells(phase: ScopedPhase) -> tuple[object, list[object]]:
@@ -454,51 +411,6 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
         everything = joined == ((0, static.num_units),) or static.num_units == 0
         return UnitScope(policy, None if everything else joined)
 
-    # Each unit's level. It is fixed for as long as the layout holds: nothing
-    # grows beside a layout, so nothing is re-sorted.
-    edges = (
-        np.stack(
-            [
-                np.concatenate([block.src for block in record.blocks]),
-                np.concatenate([block.dst for block in record.blocks]),
-            ],
-            axis=1,
-        )
-        if record.blocks
-        else np.zeros((0, 2), np.int32)
-    )
-    levels = topo.initial_levels(
-        record.num_units,
-        edges,
-        allow_cycles=net.propagation is Propagation.PIPELINE,
-        input_ids=tuple(static.input_ids),
-    )
-    num_levels = int(levels.max()) + 1 if levels.size else 1
-
-    def schedule_of(policy: object, network: object, blocks: list[object]) -> Schedule:
-        """When the units of one policy can be written, level by level."""
-        at_level: list[list[Span]] = [[] for _ in range(num_levels)]
-        any_level: list[Span] = []
-
-        def place(start: int, stop: int) -> None:
-            on = np.unique(levels[start:stop])
-            if on.size == 1:
-                at_level[int(on[0])].append((start, stop))
-            elif on.size > 1:
-                any_level.append((start, stop))
-
-        for run, mine in zip(layout.unit_runs, blocks, strict=True):
-            if mine is not None and _same(mine, policy):
-                place(*run)
-        if network is not None and _same(network, policy):
-            for start, stop in outside:
-                # The built units of no block (the inputs) have a level; the
-                # free slots above them are given one only when a unit is added.
-                place(start, min(stop, record.num_units))
-                if stop > record.num_units:
-                    any_level.append((max(start, record.num_units), stop))
-        return Schedule(tuple(_joined(spans) for spans in at_level), _joined(any_level))
-
     def runs_of(sends: list[bool]) -> tuple[tuple[Span, ...], ...]:
         """The runs of the blocks marked, joined, in each bucket."""
         per_bucket: list[list[Span]] = [[] for _ in range(num_buckets)]
@@ -525,9 +437,6 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
         reducers = tuple(
             (units_of(policy, network_unit, unit_blocks), into)
             for policy, into in zip(policies, index, strict=True)
-        )
-        schedules = tuple(
-            schedule_of(policy, network_unit, unit_blocks) for policy in policies
         )
         network_conn, conn_blocks = conn_cells(name)
         end = _RECEIVING_END[name]
@@ -557,7 +466,7 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
                 sends.append(
                     Send(policy, into, None if everything else runs_of(marked))
                 )
-        return Pass(tuple(combines), tuple(sends), reducers, schedules)
+        return Pass(tuple(combines), tuple(sends), reducers)
 
     def each_unit(phase: ScopedPhase) -> tuple[UnitScope, ...]:
         network, blocks = unit_cells(phase)

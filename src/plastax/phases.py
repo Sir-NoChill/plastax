@@ -1088,13 +1088,15 @@ class _Walk:
             accumulator it is reduced into, and its spans per bucket (None for
             every slot).
         applies: For each unit policy: its apply function, the accumulator it
-            reads, and a mask of its units (None for every unit).
+            reads, a mask of its units (None for every unit), and when its
+            units can be written (a `Schedule`, or None to compute every unit
+            every time).
         num_units: Total unit count.
     """
 
     combines: tuple[Any, ...]
     sends: tuple[tuple[Callable[..., Any], int, Any], ...]
-    applies: tuple[tuple[Callable[..., Any], int, Any], ...]
+    applies: tuple[tuple[Callable[..., Any], int, Any, Any], ...]
     num_units: int
 
     def identities(self) -> list[Any]:
@@ -1127,7 +1129,12 @@ class _Walk:
         return accs
 
     def apply(
-        self, units: Columns, accs: list[Any], g: Any, finalize: jax.Array
+        self,
+        units: Columns,
+        accs: list[Any],
+        g: Any,
+        finalize: jax.Array,
+        level: int | None = None,
     ) -> tuple[Columns, list[Any]]:
         """Write the units that are finalized, each by its own policy.
 
@@ -1136,15 +1143,20 @@ class _Walk:
             accs: the accumulators.
             g: the globals.
             finalize: the units to write now.
+            level: the level those units are on, when the pass walks the
+                levels; None for a pass that writes every unit at once. With
+                a schedule, each policy is computed only for its units on
+                that level.
 
         Returns:
             The units, and the accumulators reset where a unit was written. A
             unit with no half in the pass is never written.
         """
         accs = list(accs)
-        for apply, into, mask in self.applies:
+        for apply, into, mask, schedule in self.applies:
             mine = finalize if mask is None else finalize & mask
-            units, accs[into] = apply(units, accs[into], g, mine)
+            spans = None if schedule is None else schedule.spans(level)
+            units, accs[into] = apply(units, accs[into], g, mine, spans)
         return units, accs
 
 
@@ -1182,13 +1194,15 @@ def _walk_of(pass_: Any, static: NetworkStatic, *, forward: bool) -> _Walk:
         )
         for send in pass_.sends
     )
+    schedules = pass_.schedules or (None,) * len(pass_.units)
     applies = tuple(
         (
             build_apply(scope.policy, num_units=num_units),
             into,
             _scope_mask(scope.spans, num_units),
+            schedule,
         )
-        for scope, into in pass_.units
+        for (scope, into), schedule in zip(pass_.units, schedules, strict=True)
     )
     return _Walk(tuple(pass_.combines), sends, applies, num_units)
 
@@ -1242,7 +1256,15 @@ def build_csr_forward[GS](
     not_input = ~unit_id_mask(static.input_ids, num_units)
     reduce_shards = _shard_sum(static)
     product = bucket_product(engine, num_units)
-    vapply = jax.vmap(walk.apply, in_axes=(0, 0, None, None))
+
+    def vapply(
+        units_b: Columns, accs: list[Any], g: GS, finalize: jax.Array, level: int
+    ) -> tuple[Columns, list[Any]]:
+        # Over the batch; the level is static.
+        out: tuple[Columns, list[Any]] = jax.vmap(
+            lambda u, a: walk.apply(u, a, g, finalize, level)
+        )(units_b, accs)
+        return out
 
     def forward(state: NetworkState[GS], units_b: Columns) -> Columns:
         level = state.units[LEVEL.name]
@@ -1261,7 +1283,9 @@ def build_csr_forward[GS](
                 if sent is not None:
                     accs[into] = accs[into] + reduce_shards(sent.T)
             finalize = (level == level_idx + 1) & not_input
-            units_b, accs = vapply(units_b, accs, state.globals_, finalize)
+            units_b, accs = vapply(
+                units_b, accs, state.globals_, finalize, level_idx + 1
+            )
         return units_b
 
     return forward
@@ -1293,16 +1317,24 @@ def build_csr_backward[GS](
     num_units = static.num_units
     num_levels = len(static.level_capacities)
     not_input = ~unit_id_mask(static.input_ids, num_units)
-    vapply = jax.vmap(walk.apply, in_axes=(0, 0, None, None))
     reduce_shards = _shard_sum(static)
     product = bucket_product(engine, num_units)
+
+    def vapply(
+        units_b: Columns, accs: list[Any], g: GS, finalize: jax.Array, level: int
+    ) -> tuple[Columns, list[Any]]:
+        # Over the batch; the level is static.
+        out: tuple[Columns, list[Any]] = jax.vmap(
+            lambda u, a: walk.apply(u, a, g, finalize, level)
+        )(units_b, accs)
+        return out
 
     def backward(state: NetworkState[GS], units_b: Columns) -> Columns:
         level = state.units[LEVEL.name]
         batch = next(iter(units_b.values())).shape[0]
         accs = [jnp.zeros((batch, num_units), jnp.float32) for _ in pass_.combines]
         units_b, accs = vapply(
-            units_b, accs, state.globals_, (level == num_levels) & not_input
+            units_b, accs, state.globals_, (level == num_levels) & not_input, num_levels
         )
         for level_idx in range(num_levels - 1, 0, -1):
             bucket = state.conns[level_idx]
@@ -1318,7 +1350,7 @@ def build_csr_backward[GS](
                 if sent is not None:
                     accs[into] = accs[into] + reduce_shards(sent.T)
             finalize = (level == level_idx) & not_input
-            units_b, accs = vapply(units_b, accs, state.globals_, finalize)
+            units_b, accs = vapply(units_b, accs, state.globals_, finalize, level_idx)
         return units_b
 
     return backward
@@ -1391,7 +1423,7 @@ def _build_forward_topological_phase[GS](
         for level_idx in range(num_levels):
             accs = walk.accumulate(units, state.conns[level_idx], level_idx, accs, g)
             finalize = (unit_level == level_idx + 1) & not_input
-            units, accs = walk.apply(units, accs, g, finalize)
+            units, accs = walk.apply(units, accs, g, finalize, level_idx + 1)
         return dataclasses.replace(state, units=units), jnp.float32(0.0)
 
     return forward_phase
@@ -1469,11 +1501,12 @@ def _build_backward_topological_phase[GS](
         units, g = state.units, state.globals_
         unit_level = units[LEVEL.name]
         accs = walk.identities()
-        units, accs = walk.apply(units, accs, g, (unit_level == num_levels) & not_input)
+        top = (unit_level == num_levels) & not_input
+        units, accs = walk.apply(units, accs, g, top, num_levels)
         for level_idx in range(num_levels - 1, 0, -1):
             accs = walk.accumulate(units, state.conns[level_idx], level_idx, accs, g)
             finalize = (unit_level == level_idx) & not_input
-            units, accs = walk.apply(units, accs, g, finalize)
+            units, accs = walk.apply(units, accs, g, finalize, level_idx)
         return dataclasses.replace(state, units=units), jnp.float32(0.0)
 
     return backward_phase

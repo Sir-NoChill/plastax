@@ -66,9 +66,11 @@ BucketSweep = Callable[..., Columns]
 # edges of this bucket's spans; None for the whole bucket.
 AccumulateFn = Callable[..., Any]
 type FinalizeMask = Bool[Array, " num_units"]
-# (units, acc, globals, finalize_mask) -> (updated units, acc with finalized
-# units reset to identity)
-ApplyFn = Callable[[Columns, Any, GS, FinalizeMask], tuple[Columns, Any]]
+# (units, acc, globals, finalize_mask, spans=None) -> (updated units, acc with
+# finalized units reset to identity). `spans` are the runs of unit ids the
+# apply is computed for, None for every unit; a unit outside them is left
+# alone whatever the mask says. Written with `...` because it is optional.
+ApplyFn = Callable[..., tuple[Columns, Any]]
 # (u, first_id, second_id, c, cid, globals) -> that edge's conn field writes
 ConnUpdateFn = Callable[[UnitView, UnitIdx, UnitIdx, ConnView, ConnIdx, GS], ConnWrite]
 # (units, bucket_conns, globals, spans=None) -> that bucket's conns, with the
@@ -217,7 +219,7 @@ def _apply_masked[GS](
     combine: MonoidTree,
     *,
     num_units: int,
-) -> ApplyFn[GS]:
+) -> ApplyFn:
     """Merge a masked, vmapped apply pass into units and reset finalized acc.
 
     Shared by forward and backward: apply is computed uniformly for every
@@ -231,14 +233,25 @@ def _apply_masked[GS](
     A slot holding no live unit (see `state.live_unit_mask`) is never
     finalized: its columns keep their values and its accumulator is left
     alone.
+
+    The returned function takes `spans`, the runs of unit ids it is computed
+    for, or None for every unit. The mask still decides which of those units
+    are written, so spans only leave out work: a caller that knows which units
+    can be finalized now (the units of one level, of one policy) names their
+    runs and nothing is computed for the rest.
     """
 
-    def apply(units: Columns, acc: Any, g: GS, mask: jax.Array) -> tuple[Columns, Any]:
+    def apply(
+        units: Columns,
+        acc: Any,
+        g: GS,
+        mask: jax.Array,
+        spans: tuple[Span, ...] | None = None,
+    ) -> tuple[Columns, Any]:
         live = live_unit_mask(units)
         if live is not None:
             mask = mask & live
         u_view = UnitView(units)
-        unit_ids = jnp.arange(num_units)
 
         def per_unit_apply(i: jax.Array, acc_i: Any) -> dict[str, jax.Array]:
             # UnitWrite is not pytree-registered; unwrap .fields to a plain
@@ -247,17 +260,30 @@ def _apply_masked[GS](
             write = apply_fn(u_view, UnitIdx(i), g, acc_i)
             return dict(write.fields)
 
-        batched_writes = jax.vmap(per_unit_apply)(unit_ids, acc)
-
         new_units: Columns = dict(units)
-        for name, written in batched_writes.items():
-            new_units[name] = jnp.where(mask, written, units[name])
+        for span in ((0, num_units),) if spans is None else spans:
+            batched_writes = jax.vmap(per_unit_apply)(
+                jnp.arange(*span),
+                jax.tree_util.tree_map(lambda leaf, span=span: cut(leaf, span), acc),
+            )
+            finalized = cut(mask, span)
+            for name, written in batched_writes.items():
+                kept = jnp.where(finalized, written, cut(new_units[name], span))
+                new_units[name] = put(new_units[name], span, kept)
 
-        def reset_leaf(monoid: Monoid[Any], leaf: jax.Array) -> jax.Array:
-            return jnp.where(mask, monoid.identity_for(leaf.dtype), leaf)
+            def reset_leaf(
+                monoid: Monoid[Any],
+                leaf: jax.Array,
+                span: Span = span,
+                finalized: jax.Array = finalized,
+            ) -> jax.Array:
+                reset = jnp.where(
+                    finalized, monoid.identity_for(leaf.dtype), cut(leaf, span)
+                )
+                return put(leaf, span, reset)
 
-        new_acc = jax.tree_util.tree_map(reset_leaf, combine, acc)
-        return new_units, new_acc
+            acc = jax.tree_util.tree_map(reset_leaf, combine, acc)
+        return new_units, acc
 
     return apply
 
@@ -301,7 +327,7 @@ def build_forward_accumulate[GS](
 
 def build_forward_apply[GS](
     fu: ForwardUnitPolicy[object, GS], *, num_units: int
-) -> ApplyFn[GS]:
+) -> ApplyFn:
     """Build a vmapped apply step over destination units.
 
     Type Args:
@@ -428,7 +454,7 @@ def build_backward_accumulate[GS](
 
 def build_backward_apply[GS](
     bu: BackwardUnitPolicy[object, GS], *, num_units: int
-) -> ApplyFn[GS]:
+) -> ApplyFn:
     """Build a vmapped apply step over source units.
 
     Type Args:

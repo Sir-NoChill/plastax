@@ -281,8 +281,8 @@ class Network[GS]:
             BuildError: if the class has no `topology` or no `input_shape`, if
                 the topology does not take exactly one handle, if the policies
                 have a fault (see `faults`), if a layer differs from the
-                network in a way the engine cannot run yet (two policies in
-                one pass, growth of its own), or if the globals
+                network in a way the engine cannot run yet (growth of its
+                own), or if the globals
                 are not a pytree of numbers and arrays. Also whatever `trace`
                 and `materialize` raise.
             NotImplementedError: if the topology returns more than one handle.
@@ -332,7 +332,7 @@ class Network[GS]:
                 + "\n\n".join(str(fault) for fault in faults)
                 + f"\n\n`{name}.faults()` returns these as a list."
             )
-        _refuse_layer_policies(cls, table)
+        _refuse_layer_policies(cls, table, record)
         return materialize(
             record,
             cls,
@@ -482,6 +482,13 @@ class Network[GS]:
         return Driver(cls, static, state)
 
 
+def _combine_name(combine: object) -> str:
+    """How a `combine` is written in a message: its monoids, by name."""
+    leaves = jax.tree_util.tree_leaves(combine)
+    names = [getattr(leaf, "name", type(leaf).__name__) for leaf in leaves]
+    return names[0] if len(names) == 1 else "(" + ", ".join(names) + ")"
+
+
 def _on_network[P](half: P | Inherit | None) -> P | None:
     """Read a half of a network's own pair: nothing to inherit, so none.
 
@@ -494,16 +501,17 @@ def _on_network[P](half: P | Inherit | None) -> P | None:
     return None if isinstance(half, Inherit) else half
 
 
-def _refuse_layer_policies(cls: type[Network[Any]], table: PolicyTable) -> None:
+def _refuse_layer_policies(
+    cls: type[Network[Any]], table: PolicyTable, record: Record
+) -> None:
     """Refuse to build a network whose layers differ from it in a way not run yet.
 
-    A layer may have its own update or pruning, or none, beside the network's
-    and other layers': each policy is run on the elements that have it. It may
-    have its own forward or backward pass, or none of one, where at most one
-    policy is left in the pass. Everything else a layer can say is refused
-    here, by name, and not run with the wrong policies:
+    A layer may have its own forward pass, backward pass, update or pruning, or
+    none of one, beside the network's and other layers': each policy is run on
+    the elements that have it. Everything else is refused here, by name, and
+    not run with the wrong policies:
 
-    - two different policies in one forward or backward pass;
+    - a block of connections sent to units that reduce in two different ways;
     - a layer's own growth;
     - any layer policy in a network that grows connections of its own;
     - unit pruning on a layer of a network with no `unit_capacity`.
@@ -511,6 +519,7 @@ def _refuse_layer_policies(cls: type[Network[Any]], table: PolicyTable) -> None:
     Args:
         cls: the network class being built.
         table: its resolved policies.
+        record: its traced topology.
 
     Raises:
         BuildError: if the network differs from its layers in one of those ways.
@@ -518,12 +527,29 @@ def _refuse_layer_policies(cls: type[Network[Any]], table: PolicyTable) -> None:
     # Imported here: plastax.layers imports this module.
     from plastax.layers import BuildError
     from plastax.layers._module import _show
-    from plastax.layers._scope import SCOPED_PHASES, clashes
+    from plastax.layers._scope import SCOPED_PHASES, mixed
 
+    name = cls.__name__
+    # Not a difference from the network, so checked before anything else: a
+    # block of connections is reduced into one accumulator.
+    split = mixed(table, record)
+    if split:
+        split_lines = [
+            f"  {_show(m.path)}  (connections)\n"
+            f"      {m.name:<9}sent to units that reduce with "
+            + " and with ".join(_combine_name(c) for c in m.combines)
+            for m in split
+        ]
+        raise BuildError(
+            f"{name} cannot be run yet.\n\n"
+            + "\n".join(split_lines)
+            + "\n\nA block of connections is reduced by the units it is sent to, "
+            "and the units of one block have to reduce in one way for now. Give "
+            "the units of each kind connections of their own."
+        )
     overrides = table.overrides()
     if not overrides:
         return
-    name = cls.__name__
     waits = {
         "grow": (
             "Growth that belongs to one layer, or a layer left out of the "
@@ -534,14 +560,6 @@ def _refuse_layer_policies(cls: type[Network[Any]], table: PolicyTable) -> None:
         ([o for o in overrides if o.phase == phase], reason)
         for phase, reason in waits.items()
     ]
-    groups.append(
-        (
-            clashes(table),
-            "Two different forward passes, or two different backward passes, in "
-            "one network are not run yet (layer policies, stage 4). One on some "
-            "layers and none on the others is.",
-        )
-    )
     grow = cls.resolved().grow_conn
     if grow is not None:
         groups.append(

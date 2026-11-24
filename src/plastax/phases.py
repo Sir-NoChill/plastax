@@ -58,10 +58,8 @@ from plastax.state import (
 from plastax.sweep import (
     build_backward_accumulate,
     build_backward_apply,
-    build_backward_sweep,
     build_forward_accumulate,
     build_forward_apply,
-    build_forward_sweep,
     build_incoming_conn_update,
     build_outgoing_conn_update,
     identity_accumulator,
@@ -206,7 +204,7 @@ def build_phases[GS](
     if net.loss is not None:
         phases.append(_build_loss_phase(net, static))
     scopes = phase_scopes(net, static)
-    if scopes.backward_unit is not None:
+    if scopes.backward is not None:
         phases.append(_build_backward_phase(net, static))
     if scopes.update_unit:
         phases.append(build_update_unit_phase(net, static))
@@ -302,17 +300,17 @@ def build_batched_phases[GS](
     loss = _build_loss_phase(net, static) if net.loss is not None else None
     scopes = phase_scopes(net, static)
     backward = (
-        _build_backward_phase(net, static) if scopes.backward_unit is not None else None
+        _build_backward_phase(net, static) if scopes.backward is not None else None
     )
     update_unit = build_update_unit_phase(net, static) if scopes.update_unit else None
     csr_forward = (
         build_csr_forward(net, static, engine=engine)
-        if engine is not None and _linear(scopes.forward_conn, scopes.forward_unit)
+        if engine is not None and _linear(scopes.forward)
         else None
     )
     csr_backward = (
         build_csr_backward(net, static, engine=engine)
-        if engine is not None and _linear(scopes.backward_conn, scopes.backward_unit)
+        if engine is not None and _linear(scopes.backward)
         else None
     )
     structural: list[Phase[GS]] = []
@@ -415,7 +413,7 @@ def per_sample_written_fields[GS](
     ]
     if net.loss is not None:
         phases.append(("loss", _build_loss_phase(net, static)))
-    if phase_scopes(net, static).backward_unit is not None:
+    if phase_scopes(net, static).backward is not None:
         phases.append(("backward_pass", _build_backward_phase(net, static)))
     if phase_scopes(net, static).update_unit:
         phases.append(("update_unit", build_update_unit_phase(net, static)))
@@ -969,19 +967,26 @@ def _shard_sum(static: NetworkStatic) -> Callable[[jax.Array], jax.Array]:
     return lambda x: monoid.sum_.collective(x, axis)
 
 
-def _linear(conn: Any, unit: Any) -> bool:
-    """Whether a pass, given as its two scopes, can run as a sparse product.
+def _linear(pass_: Any) -> bool:
+    """Whether a pass can run as sparse products, one per bucket.
+
+    Every connection policy of the pass must have the product form (it
+    declares a linear input and its units add what arrives), and every
+    accumulator must be reached by one, so that each is known to be a sum.
 
     Args:
-        conn: the pass's connection scope (`ConnScope`), or None.
-        unit: its unit scope (`UnitScope`), or None.
+        pass_: the pass (a `plastax.layers._scope.Pass`), or None.
 
     Returns:
-        True when both halves exist and declare a linear input.
+        True when the whole pass has the product form.
     """
-    if conn is None or unit is None:
+    if pass_ is None or not pass_.sends:
         return False
-    return linear_input_field(conn.policy, unit.policy) is not None
+    reached = {send.into for send in pass_.sends}
+    return reached == set(range(len(pass_.combines))) and all(
+        linear_input_field(send.policy, pass_.reducer(send.into)) is not None
+        for send in pass_.sends
+    )
 
 
 def _scope_mask(
@@ -1073,6 +1078,141 @@ def bucket_product(
     return csr if engine == "csr" else edge_once
 
 
+@dataclasses.dataclass(frozen=True)
+class _Walk:
+    """A pass ready to run: an accumulation per send, an apply per unit policy.
+
+    Attributes:
+        combines: The `combine` of each accumulator.
+        sends: For each connection policy: its accumulate function, the
+            accumulator it is reduced into, and its spans per bucket (None for
+            every slot).
+        applies: For each unit policy: its apply function, the accumulator it
+            reads, and a mask of its units (None for every unit).
+        num_units: Total unit count.
+    """
+
+    combines: tuple[Any, ...]
+    sends: tuple[tuple[Callable[..., Any], int, Any], ...]
+    applies: tuple[tuple[Callable[..., Any], int, Any], ...]
+    num_units: int
+
+    def identities(self) -> list[Any]:
+        """One accumulator per `combine`, every unit at its identity."""
+        return [identity_accumulator(c, self.num_units) for c in self.combines]
+
+    def accumulate(
+        self, units: Columns, bucket: Columns, index: int, accs: list[Any], g: Any
+    ) -> list[Any]:
+        """Reduce what one bucket sends into the accumulators.
+
+        Args:
+            units: the unit columns.
+            bucket: the bucket's columns.
+            index: the bucket.
+            accs: the accumulators.
+            g: the globals.
+
+        Returns:
+            The accumulators with this bucket's connections folded in. Only
+            the runs of the layers that send are read.
+        """
+        accs = list(accs)
+        for accumulate, into, spans in self.sends:
+            runs = _bucket_spans(spans, index, bucket)
+            if runs:
+                accs[into] = accumulate(
+                    units, bucket, accs[into], g, None if spans is None else runs
+                )
+        return accs
+
+    def apply(
+        self, units: Columns, accs: list[Any], g: Any, finalize: jax.Array
+    ) -> tuple[Columns, list[Any]]:
+        """Write the units that are finalized, each by its own policy.
+
+        Args:
+            units: the unit columns.
+            accs: the accumulators.
+            g: the globals.
+            finalize: the units to write now.
+
+        Returns:
+            The units, and the accumulators reset where a unit was written. A
+            unit with no half in the pass is never written.
+        """
+        accs = list(accs)
+        for apply, into, mask in self.applies:
+            mine = finalize if mask is None else finalize & mask
+            units, accs[into] = apply(units, accs[into], g, mine)
+        return units, accs
+
+
+def _walk_of(pass_: Any, static: NetworkStatic, *, forward: bool) -> _Walk:
+    """Build the accumulate and apply functions of a pass.
+
+    Args:
+        pass_: the pass (a `plastax.layers._scope.Pass`).
+        static: static network configuration.
+        forward: whether it is the forward pass; otherwise the backward.
+
+    Returns:
+        The pass, ready to run.
+    """
+    num_units = static.num_units
+    build_accumulate = (
+        build_forward_accumulate if forward else build_backward_accumulate
+    )
+    build_apply = build_forward_apply if forward else build_backward_apply
+    # Not indices_are_sorted: buckets are laid out source-major (builder,
+    # resort), so TO_ID is not sorted, backward's FROM_ID order is broken by
+    # dead slots' null targets, and in-place prune and add would break any
+    # order anyway; a violated hint is undefined in XLA.
+    sends = tuple(
+        (
+            build_accumulate(
+                send.policy,
+                pass_.reducer(send.into),
+                num_units=num_units,
+                indices_are_sorted=False,
+                shard_axis=_shard_axis(static),
+            ),
+            send.into,
+            send.spans,
+        )
+        for send in pass_.sends
+    )
+    applies = tuple(
+        (
+            build_apply(scope.policy, num_units=num_units),
+            into,
+            _scope_mask(scope.spans, num_units),
+        )
+        for scope, into in pass_.units
+    )
+    return _Walk(tuple(pass_.combines), sends, applies, num_units)
+
+
+def _products_of(pass_: Any, bucket: Columns, index: int) -> list[tuple[Any, int, Any]]:
+    """For a pass of the product form: each send's input field, target and runs.
+
+    Args:
+        pass_: the pass.
+        bucket: one bucket's columns.
+        index: the bucket.
+
+    Returns:
+        `(field, into, runs)` for every send that has a run in the bucket.
+    """
+    found = []
+    for send in pass_.sends:
+        runs = _bucket_spans(send.spans, index, bucket)
+        if runs:
+            field = linear_input_field(send.policy, pass_.reducer(send.into))
+            found.append((field, send.into, runs))
+    return found
+
+
 def build_csr_forward[GS](
     net: type[Network[GS]], static: NetworkStatic, *, engine: str = "csr"
 ) -> Callable[[NetworkState[GS], Columns], Columns]:
@@ -1080,7 +1220,9 @@ def build_csr_forward[GS](
 
     The level walk of the edge-list forward, but each bucket's accumulation
     is `CSR(bucket) @ X` with X the `(num_units, B)` linear-input column, and
-    each level's `apply` is vmapped over the batch.
+    each level's `apply` is vmapped over the batch. With several connection
+    policies, each is a product over its own runs of slots, into the
+    accumulator of the units it is sent to.
 
     Type Args:
         GS: the user's global-state pytree, opaque to the framework.
@@ -1093,41 +1235,33 @@ def build_csr_forward[GS](
     Returns:
         `(state, batched_units) -> batched_units` after the forward.
     """
-    scopes = phase_scopes(net, static)
-    sends, reduces = scopes.forward_conn, scopes.forward_unit
-    assert sends is not None and reduces is not None  # only built for a linear forward
-    fc, fu = sends.policy, reduces.policy
-    field = linear_input_field(fc, fu)
-    assert field is not None  # only built for a linear forward
+    pass_ = phase_scopes(net, static).forward
+    assert _linear(pass_)  # only built for a linear forward
+    walk = _walk_of(pass_, static, forward=True)
     num_units = static.num_units
-    apply = build_forward_apply(fu, num_units=num_units)
-    written = ~unit_id_mask(static.input_ids, num_units)
-    in_scope = _scope_mask(reduces.spans, num_units)
-    if in_scope is not None:
-        written = written & in_scope
+    not_input = ~unit_id_mask(static.input_ids, num_units)
     reduce_shards = _shard_sum(static)
     product = bucket_product(engine, num_units)
+    vapply = jax.vmap(walk.apply, in_axes=(0, 0, None, None))
 
     def forward(state: NetworkState[GS], units_b: Columns) -> Columns:
         level = state.units[LEVEL.name]
-        batch = units_b[field.name].shape[0]
-        acc = jnp.zeros((batch, num_units), jnp.float32)
+        batch = next(iter(units_b.values())).shape[0]
+        accs = [jnp.zeros((batch, num_units), jnp.float32) for _ in pass_.combines]
         for level_idx, bucket in enumerate(state.conns):
-            x = units_b[field.name].T
-            sent = _product_over(
-                product,
-                bucket,
-                x,
-                _bucket_spans(sends.spans, level_idx, bucket),
-                rows=TO_ID,
-                cols=FROM_ID,
-            )
-            if sent is not None:
-                acc = acc + reduce_shards(sent.T)
-            finalize = (level == level_idx + 1) & written
-            units_b, acc = jax.vmap(apply, in_axes=(0, 0, None, None))(
-                units_b, acc, state.globals_, finalize
-            )
+            for field, into, runs in _products_of(pass_, bucket, level_idx):
+                sent = _product_over(
+                    product,
+                    bucket,
+                    units_b[field.name].T,
+                    runs,
+                    rows=TO_ID,
+                    cols=FROM_ID,
+                )
+                if sent is not None:
+                    accs[into] = accs[into] + reduce_shards(sent.T)
+            finalize = (level == level_idx + 1) & not_input
+            units_b, accs = vapply(units_b, accs, state.globals_, finalize)
         return units_b
 
     return forward
@@ -1153,45 +1287,38 @@ def build_csr_backward[GS](
     Returns:
         `(state, batched_units) -> batched_units` after the backward.
     """
-    scopes = phase_scopes(net, static)
-    sends, reduces = scopes.backward_conn, scopes.backward_unit
-    assert sends is not None and reduces is not None  # only built when linear
-    bc, bu = sends.policy, reduces.policy
-    field = linear_input_field(bc, bu)
-    assert field is not None  # only built when linear
+    pass_ = phase_scopes(net, static).backward
+    assert pass_ is not None and _linear(pass_)  # only built when linear
+    walk = _walk_of(pass_, static, forward=False)
     num_units = static.num_units
     num_levels = len(static.level_capacities)
-    apply = build_backward_apply(bu, num_units=num_units)
     not_input = ~unit_id_mask(static.input_ids, num_units)
-    in_scope = _scope_mask(reduces.spans, num_units)
-    if in_scope is not None:
-        not_input = not_input & in_scope
-    vapply = jax.vmap(apply, in_axes=(0, 0, None, None))
+    vapply = jax.vmap(walk.apply, in_axes=(0, 0, None, None))
     reduce_shards = _shard_sum(static)
     product = bucket_product(engine, num_units)
 
     def backward(state: NetworkState[GS], units_b: Columns) -> Columns:
         level = state.units[LEVEL.name]
-        batch = units_b[field.name].shape[0]
-        acc = jnp.zeros((batch, num_units), jnp.float32)
-        units_b, acc = vapply(
-            units_b, acc, state.globals_, (level == num_levels) & not_input
+        batch = next(iter(units_b.values())).shape[0]
+        accs = [jnp.zeros((batch, num_units), jnp.float32) for _ in pass_.combines]
+        units_b, accs = vapply(
+            units_b, accs, state.globals_, (level == num_levels) & not_input
         )
         for level_idx in range(num_levels - 1, 0, -1):
-            x = units_b[field.name].T
             bucket = state.conns[level_idx]
-            sent = _product_over(
-                product,
-                bucket,
-                x,
-                _bucket_spans(sends.spans, level_idx, bucket),
-                rows=FROM_ID,
-                cols=TO_ID,
-            )
-            if sent is not None:
-                acc = acc + reduce_shards(sent.T)
+            for field, into, runs in _products_of(pass_, bucket, level_idx):
+                sent = _product_over(
+                    product,
+                    bucket,
+                    units_b[field.name].T,
+                    runs,
+                    rows=FROM_ID,
+                    cols=TO_ID,
+                )
+                if sent is not None:
+                    accs[into] = accs[into] + reduce_shards(sent.T)
             finalize = (level == level_idx) & not_input
-            units_b, acc = vapply(units_b, acc, state.globals_, finalize)
+            units_b, accs = vapply(units_b, accs, state.globals_, finalize)
         return units_b
 
     return backward
@@ -1207,32 +1334,19 @@ def _build_forward_phase[GS](
 ) -> Phase[GS]:
     if net.propagation is Propagation.PIPELINE:
         # level_capacities is a 1-tuple -- the single flat bucket is
-        # state.conns[0]. Not indices_are_sorted: buckets are laid out
-        # source-major (builder, resort), so TO_ID is not sorted, and in-place
-        # prune (a tombstone's null target) and add (a new edge in any dead
-        # slot) would break any order anyway; a violated hint is undefined
-        # in XLA.
-        scopes = phase_scopes(net, static)
-        sends, reduces = scopes.forward_conn, scopes.forward_unit
-        assert sends is not None and reduces is not None  # a network has both
-        sweep = build_forward_sweep(
-            sends.policy,
-            reduces.policy,
-            num_units=static.num_units,
-            indices_are_sorted=False,
-            input_ids=static.input_ids,
-            shard_axis=_shard_axis(static),
-        )
-        runs = None if sends.spans is None else sends.spans[0]
-        in_scope = _scope_mask(reduces.spans, static.num_units)
+        # state.conns[0]: no level structure, one hop per step, every unit
+        # but the inputs written. An input keeps what the step's input
+        # scatter wrote.
+        walk = _walk_of(phase_scopes(net, static).forward, static, forward=True)
+        not_input = ~unit_id_mask(static.input_ids, static.num_units)
 
         def forward_phase(
             state: NetworkState[GS], inputs: StepInputs
         ) -> tuple[NetworkState[GS], Float[Array, ""]]:
             del inputs
-            new_units = sweep(
-                state.units, state.conns[0], state.globals_, runs, in_scope
-            )
+            g = state.globals_
+            accs = walk.accumulate(state.units, state.conns[0], 0, walk.identities(), g)
+            new_units, _ = walk.apply(state.units, accs, g, not_input)
             return dataclasses.replace(state, units=new_units), jnp.float32(0.0)
 
         return forward_phase
@@ -1256,47 +1370,28 @@ def _build_forward_topological_phase[GS](
     right after bucket `level_idx` is processed, since no edge sources
     from a level at or above its own destination's level (the leveling
     invariant).
+
+    With several policies (`phase_scopes`) there is one accumulator for each
+    distinct `combine`: each connection policy is reduced, over the runs of
+    its own layers, into the accumulator of the units it is sent to, and each
+    unit policy writes its own units from its accumulator. A unit with no
+    forward half is never written and keeps its activation.
     """
-    num_units = static.num_units
     num_levels = len(static.level_capacities)
-    scopes = phase_scopes(net, static)
-    sends, reduces = scopes.forward_conn, scopes.forward_unit
-    assert sends is not None and reduces is not None  # a network has both
-    fc, fu = sends.policy, reduces.policy
-    # Not indices_are_sorted, for the same reason as the pipeline forward.
-    accumulate = build_forward_accumulate(
-        fc,
-        fu,
-        num_units=num_units,
-        indices_are_sorted=False,
-        shard_axis=_shard_axis(static),
-    )
-    apply = build_forward_apply(fu, num_units=num_units)
-    not_input = ~unit_id_mask(static.input_ids, num_units)
-    # A unit with no forward half is never written and keeps its activation.
-    in_scope = _scope_mask(reduces.spans, num_units)
-    if in_scope is not None:
-        not_input = not_input & in_scope
-    spans = sends.spans
+    walk = _walk_of(phase_scopes(net, static).forward, static, forward=True)
+    not_input = ~unit_id_mask(static.input_ids, static.num_units)
 
     def forward_phase(
         state: NetworkState[GS], inputs: StepInputs
     ) -> tuple[NetworkState[GS], Float[Array, ""]]:
         del inputs
-        units = state.units
+        units, g = state.units, state.globals_
         unit_level = units[LEVEL.name]
-        acc = identity_accumulator(fu.combine, num_units)
+        accs = walk.identities()
         for level_idx in range(num_levels):
-            bucket = state.conns[level_idx]
-            # Only the runs of the layers that send; a bucket with none is
-            # not read.
-            runs = _bucket_spans(spans, level_idx, bucket)
-            if runs:
-                acc = accumulate(
-                    units, bucket, acc, state.globals_, None if spans is None else runs
-                )
+            accs = walk.accumulate(units, state.conns[level_idx], level_idx, accs, g)
             finalize = (unit_level == level_idx + 1) & not_input
-            units, acc = apply(units, acc, state.globals_, finalize)
+            units, accs = walk.apply(units, accs, g, finalize)
         return dataclasses.replace(state, units=units), jnp.float32(0.0)
 
     return forward_phase
@@ -1306,35 +1401,20 @@ def _build_backward_phase[GS](
     net: type[Network[GS]], static: NetworkStatic
 ) -> Phase[GS]:
     if net.propagation is Propagation.PIPELINE:
-        scopes = phase_scopes(net, static)
-        sends, reduces = scopes.backward_conn, scopes.backward_unit
-        assert reduces is not None  # only built when some unit has a backward half
-        bu = reduces.policy
         # No level structure, one flat bucket, every unit Applied
-        # unconditionally (build_backward_sweep takes no input_ids -- see
-        # its docstring). indices_are_sorted=False: backward indexes
-        # segments by FROM_ID, and although buckets start source-major,
-        # dead slots' null targets and in-place adds break that order.
-        sweep = build_backward_sweep(
-            # With no connection that sends back, the map is never called.
-            bu if sends is None else sends.policy,
-            bu,
-            num_units=static.num_units,
-            indices_are_sorted=False,
-            shard_axis=_shard_axis(static),
-        )
-        runs: tuple[Span, ...] | None = (
-            () if sends is None else None if sends.spans is None else sends.spans[0]
-        )
-        in_scope = _scope_mask(reduces.spans, static.num_units)
+        # unconditionally, inputs included.
+        pass_ = phase_scopes(net, static).backward
+        assert pass_ is not None  # only built when some unit has a backward half
+        walk = _walk_of(pass_, static, forward=False)
+        everyone = jnp.ones((static.num_units,), dtype=jnp.bool_)
 
         def backward_phase(
             state: NetworkState[GS], inputs: StepInputs
         ) -> tuple[NetworkState[GS], Float[Array, ""]]:
             del inputs
-            new_units = sweep(
-                state.units, state.conns[0], state.globals_, runs, in_scope
-            )
+            g = state.globals_
+            accs = walk.accumulate(state.units, state.conns[0], 0, walk.identities(), g)
+            new_units, _ = walk.apply(state.units, accs, g, everyone)
             return dataclasses.replace(state, units=new_units), jnp.float32(0.0)
 
         return backward_phase
@@ -1368,53 +1448,32 @@ def _build_backward_topological_phase[GS](
     outgoing edges): input units are excluded from `finalize` exactly like
     forward, so accumulating bucket 0 would only feed an accumulator that
     is never read.
+
+    With several policies (`phase_scopes`) the pass is run as the forward one
+    is: an accumulator for each distinct `combine`, each connection policy
+    reduced over its own layers' runs into the accumulator of the units it is
+    sent back to, and each unit policy writing its own units. With no
+    connection that sends back, each unit is handed the identity of its
+    accumulator.
     """
-    num_units = static.num_units
     num_levels = len(static.level_capacities)
-    scopes = phase_scopes(net, static)
-    sends, reduces = scopes.backward_conn, scopes.backward_unit
-    assert reduces is not None  # only built when some unit has a backward half
-    bu = reduces.policy
-    # With no connection that sends back, nothing is accumulated: each unit is
-    # handed the identity of its accumulator.
-    accumulate = (
-        None
-        if sends is None
-        else build_backward_accumulate(
-            sends.policy,
-            bu,
-            num_units=num_units,
-            indices_are_sorted=False,
-            shard_axis=_shard_axis(static),
-        )
-    )
-    apply = build_backward_apply(bu, num_units=num_units)
-    not_input = ~unit_id_mask(static.input_ids, num_units)
-    # A unit with no backward half is never written.
-    in_scope = _scope_mask(reduces.spans, num_units)
-    if in_scope is not None:
-        not_input = not_input & in_scope
-    spans = None if sends is None else sends.spans
+    pass_ = phase_scopes(net, static).backward
+    assert pass_ is not None  # only built when some unit has a backward half
+    walk = _walk_of(pass_, static, forward=False)
+    not_input = ~unit_id_mask(static.input_ids, static.num_units)
 
     def backward_phase(
         state: NetworkState[GS], inputs: StepInputs
     ) -> tuple[NetworkState[GS], Float[Array, ""]]:
         del inputs
-        units = state.units
+        units, g = state.units, state.globals_
         unit_level = units[LEVEL.name]
-        acc = identity_accumulator(bu.combine, num_units)
-        finalize = (unit_level == num_levels) & not_input
-        units, acc = apply(units, acc, state.globals_, finalize)
+        accs = walk.identities()
+        units, accs = walk.apply(units, accs, g, (unit_level == num_levels) & not_input)
         for level_idx in range(num_levels - 1, 0, -1):
-            bucket = state.conns[level_idx]
-            # Only the runs of the layers that send back to units that reduce.
-            runs = _bucket_spans(spans, level_idx, bucket)
-            if accumulate is not None and runs:
-                acc = accumulate(
-                    units, bucket, acc, state.globals_, None if spans is None else runs
-                )
+            accs = walk.accumulate(units, state.conns[level_idx], level_idx, accs, g)
             finalize = (unit_level == level_idx) & not_input
-            units, acc = apply(units, acc, state.globals_, finalize)
+            units, accs = walk.apply(units, accs, g, finalize)
         return dataclasses.replace(state, units=units), jnp.float32(0.0)
 
     return backward_phase

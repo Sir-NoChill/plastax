@@ -6,7 +6,10 @@ the elements that have it: runs of unit ids, and runs of slots in each bucket.
 `scopes` works those runs out from the resolved table, the build record and the
 layout.
 
-Two different policies in one phase are not run yet. `clashes` finds them.
+A phase may have several policies, each on its own layers. In the forward and
+backward passes the units that reduce in the same way share one accumulator,
+and each connection policy is reduced into the accumulator of the units it is
+sent to.
 """
 
 from __future__ import annotations
@@ -14,10 +17,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+import jax
 import numpy as np
 
-from plastax.layers._module import BuildError
-from plastax.layers._resolve import Override, PolicyTable, _same, resolve
+from plastax.layers._module import BuildError, _show
+from plastax.layers._record import Record
+from plastax.layers._resolve import PolicyTable, _same, resolve
 from plastax.state import NetworkStatic, Span
 
 if TYPE_CHECKING:
@@ -25,11 +30,15 @@ if TYPE_CHECKING:
 
 type ScopedPhase = Literal["forward", "backward", "update", "prune"]
 
+type PassName = Literal["forward", "backward"]
+
 # The phases a layer may differ from its network in, so far: all but growth.
 SCOPED_PHASES: tuple[ScopedPhase, ...] = ("forward", "backward", "update", "prune")
-# Those of them that still take one policy, or none: the two passes. An update
-# or a pruning may have several, each on its own layers.
-SINGLE_PHASES: tuple[ScopedPhase, ...] = ("forward", "backward")
+# For each pass, the end of a connection that receives what it sends.
+_RECEIVING_END: dict[PassName, Literal["dst", "src"]] = {
+    "forward": "dst",
+    "backward": "src",
+}
 
 
 @dataclass(frozen=True)
@@ -63,32 +72,85 @@ class ConnScope:
 
 
 @dataclass(frozen=True)
+class Send:
+    """One connection policy's `map`, reduced into one accumulator of a pass.
+
+    Attributes:
+        policy: The connection half: a `ForwardConnPolicy` or a
+            `BackwardConnPolicy`.
+        into: Which accumulator of the pass it is reduced into, an index into
+            `Pass.combines`.
+        spans: For each bucket, the slots that send, as for `ConnScope`; None
+            for every slot of every bucket.
+    """
+
+    policy: Any
+    into: int
+    spans: tuple[tuple[Span, ...], ...] | None
+
+
+@dataclass(frozen=True)
+class Pass:
+    """The forward or the backward pass of a network, policy by policy.
+
+    The unit policies of a pass are grouped by their `combine`. Each group has
+    one accumulator. A connection policy's `map` is reduced into the
+    accumulator of the units it is sent to, and each unit policy's `apply`
+    reads its group's accumulator for its own units.
+
+    Attributes:
+        combines: The `combine` of each accumulator.
+        sends: The connection policies, each with the accumulator it is reduced
+            into and the runs of slots that send. A connection policy sent to
+            units of two groups is listed once for each.
+        units: Each unit policy with its units, and the accumulator it reads.
+    """
+
+    combines: tuple[Any, ...]
+    sends: tuple[Send, ...]
+    units: tuple[tuple[UnitScope, int], ...]
+
+    @property
+    def whole(self) -> bool:
+        """Whether the pass is one policy of each kind over the whole network."""
+        return (
+            len(self.units) == 1
+            and self.units[0][0].spans is None
+            and len(self.sends) == 1
+            and self.sends[0].spans is None
+        )
+
+    def reducer(self, into: int) -> Any:
+        """A unit policy that reads one accumulator, for its `combine`.
+
+        Args:
+            into: The accumulator.
+
+        Returns:
+            The first unit policy of that group.
+        """
+        return next(scope.policy for scope, index in self.units if index == into)
+
+
+@dataclass(frozen=True)
 class Scopes:
     """The scope of each policy of each phase a layer may differ in.
 
-    A pass has one policy for each kind of element, or none (None). An update
-    or a pruning may have several policies, each on its own layers: one scope
-    for each, over disjoint elements, and none (an empty tuple) for a phase no
+    A phase may have several policies, each on its own layers: one scope for
+    each, over disjoint elements, and none (an empty tuple) for a phase no
     element has.
 
     Attributes:
-        forward_unit: The unit half of the forward pass: the units that reduce
-            what arrives and are written.
-        forward_conn: The connection half of the forward pass: the connections
-            that send a value to their destination.
-        backward_unit: The unit half of the backward pass.
-        backward_conn: The connection half of the backward pass: the
-            connections that send a value to their source.
+        forward: The forward pass.
+        backward: The backward pass, or None when no unit has a backward half.
         update_unit: The unit updates.
         update_conn: The connection updates.
         prune_unit: The unit prunings.
         prune_conn: The connection prunings.
     """
 
-    forward_unit: UnitScope | None
-    forward_conn: ConnScope | None
-    backward_unit: UnitScope | None
-    backward_conn: ConnScope | None
+    forward: Pass
+    backward: Pass | None
     update_unit: tuple[UnitScope, ...]
     update_conn: tuple[ConnScope, ...]
     prune_unit: tuple[UnitScope, ...]
@@ -97,15 +159,12 @@ class Scopes:
     @property
     def whole(self) -> bool:
         """Whether every policy applies to the whole network."""
-        passes = (
-            self.forward_unit,
-            self.forward_conn,
-            self.backward_unit,
-            self.backward_conn,
-        )
         several = (self.update_unit, self.update_conn, self.prune_unit, self.prune_conn)
-        return all(scope is None or scope.spans is None for scope in passes) and all(
-            scope.spans is None for scopes_ in several for scope in scopes_
+        return (
+            self.forward.whole
+            and (self.backward is None or self.backward.whole)
+            and all(len(scopes_) <= 1 for scopes_ in several)
+            and all(scope.spans is None for scopes_ in several for scope in scopes_)
         )
 
 
@@ -116,39 +175,6 @@ def _distinct(cells: list[object]) -> list[object]:
         if cell is not None and not any(_same(cell, seen) for seen in found):
             found.append(cell)
     return found
-
-
-def clashes(table: PolicyTable) -> list[Override]:
-    """The cells of a table that put two different policies in one pass.
-
-    The forward and the backward pass may each have one policy on some layers
-    and none on the others. Where the layers and the network have two or more
-    different policies between them, every layer whose policy is not the
-    network's is returned. An update or a pruning may have several policies and
-    never clashes.
-
-    Args:
-        table: The resolved policies.
-
-    Returns:
-        The overriding cells of every pass that has more than one policy, in
-        the order of `PolicyTable.overrides`.
-    """
-    crowded: set[tuple[str, str]] = set()
-    rows: tuple[tuple[str, Any, tuple[Any, ...]], ...] = (
-        ("connections", table.network_conns, table.conns),
-        ("units", table.network_units, table.units),
-    )
-    for kind, network, blocks in rows:
-        for phase in SINGLE_PHASES:
-            cells = [getattr(network, phase), *(getattr(b, phase) for b in blocks)]
-            if len(_distinct(cells)) > 1:
-                crowded.add((kind, phase))
-    return [
-        o
-        for o in table.overrides()
-        if (o.kind, o.phase) in crowded and o.policy is not None
-    ]
 
 
 def _joined(spans: list[Span]) -> tuple[Span, ...]:
@@ -162,21 +188,123 @@ def _joined(spans: list[Span]) -> tuple[Span, ...]:
     return tuple(out)
 
 
-def _one(phase: str, network: object, blocks: list[object]) -> object | None:
-    """The one policy of a phase, or None when no element has one.
+def _same_combine(a: object, b: object) -> bool:
+    """Whether two `combine`s are one way of reducing.
 
-    Raises:
-        BuildError: If the phase has two different policies.
+    Args:
+        a: A monoid, or a tuple or dict of monoids.
+        b: Another.
+
+    Returns:
+        True when they are the same tree with the same monoid at every leaf.
     """
-    found = _distinct([network, *blocks])
-    if len(found) > 1:
-        names = " and ".join(type(policy).__name__ for policy in found)
-        raise BuildError(
-            f"the {phase} pass has more than one policy ({names}); two "
-            f"different policies in one pass are not run yet (layer policies, "
-            f"stage 4)"
-        )
-    return found[0] if found else None
+    leaves_a, tree_a = jax.tree_util.tree_flatten(a)
+    leaves_b, tree_b = jax.tree_util.tree_flatten(b)
+    # mypy does not know a PyTreeDef compares with ==; it does, by structure.
+    same_tree = bool(tree_a == tree_b)  # type: ignore[operator]
+    return same_tree and all(x is y for x, y in zip(leaves_a, leaves_b, strict=True))
+
+
+def _groups(policies: list[object]) -> tuple[list[object], list[int]]:
+    """Group unit policies by their `combine`.
+
+    Args:
+        policies: The distinct unit policies of a pass.
+
+    Returns:
+        The distinct `combine`s, and for each policy the index of its own.
+    """
+    combines: list[object] = []
+    index: list[int] = []
+    for policy in policies:
+        combine = getattr(policy, "combine", None)
+        for k, seen in enumerate(combines):
+            if _same_combine(combine, seen):
+                index.append(k)
+                break
+        else:
+            index.append(len(combines))
+            combines.append(combine)
+    return combines, index
+
+
+def _receiving_groups(
+    table: PolicyTable, record: Record, name: PassName
+) -> tuple[list[object], list[object], list[int], np.ndarray]:
+    """For one pass: its unit policies, its accumulators, and each unit's group.
+
+    Args:
+        table: The resolved policies.
+        record: The traced topology.
+        name: The pass.
+
+    Returns:
+        The distinct unit policies, the distinct `combine`s, each policy's
+        index into them, and for every unit of the record the index of the
+        accumulator it reduces into, -1 for a unit with no half in the pass.
+    """
+    network = getattr(table.network_units, name)
+    blocks = [getattr(block, name) for block in table.units]
+    policies = _distinct([network, *blocks])
+    combines, index = _groups(policies)
+
+    def group(cell: object) -> int:
+        if cell is None:
+            return -1
+        return index[next(k for k, p in enumerate(policies) if _same(cell, p))]
+
+    # A unit in no block has the network's policy.
+    of_unit = np.full(record.num_units, group(network), np.int32)
+    for block, cell in zip(record.unit_blocks, blocks, strict=True):
+        size = int(np.prod(block.shape, dtype=np.int64))
+        of_unit[block.start : block.start + size] = group(cell)
+    return policies, combines, index, of_unit
+
+
+@dataclass(frozen=True)
+class Mixed:
+    """A block of connections sent to units that reduce in different ways.
+
+    Attributes:
+        path: The path of the layer that made the block.
+        name: The pass.
+        combines: The `combine`s of the units it is sent to.
+    """
+
+    path: tuple[str, ...]
+    name: PassName
+    combines: tuple[object, ...]
+
+
+def mixed(table: PolicyTable, record: Record) -> list[Mixed]:
+    """The blocks whose receiving units reduce in two or more different ways.
+
+    Going forward a connection is reduced by its destination, and going
+    backward by its source. A block all of whose receiving units share one
+    `combine` is reduced into that accumulator. A block that reaches units of
+    two is not run yet.
+
+    Args:
+        table: The resolved policies.
+        record: The traced topology.
+
+    Returns:
+        One entry for each such block and pass, in the record's order.
+    """
+    found: list[Mixed] = []
+    for name in ("forward", "backward"):
+        _, combines, _, of_unit = _receiving_groups(table, record, name)
+        end = _RECEIVING_END[name]
+        for block, cells in zip(record.blocks, table.conns, strict=True):
+            if getattr(cells, name) is None:
+                continue
+            reached = np.unique(of_unit[getattr(block, end)])
+            reached = reached[reached >= 0]
+            if reached.size > 1:
+                found.append(
+                    Mixed(block.path, name, tuple(combines[int(k)] for k in reached))
+                )
+    return found
 
 
 def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
@@ -193,8 +321,8 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
 
     Going forward a connection sends a value to its destination, and going
     backward to its source. A block none of whose receiving units has a unit
-    half in that pass is left out of the pass's connection scope: what it sent
-    would be reduced by nothing and read by nothing.
+    half in that pass is left out of the pass: what it sent would be reduced by
+    nothing and read by nothing.
 
     Args:
         net: The network class.
@@ -204,8 +332,9 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
         The scope of each phase.
 
     Raises:
-        BuildError: If a pass has two different policies, or `static` was not
-            built from this network's topology.
+        BuildError: If a block of connections is sent to units that reduce in
+            two different ways, or `static` was not built from this network's
+            topology.
     """
     layout = static.layout
     if layout is None or net.topology is None:
@@ -216,10 +345,12 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
             (None, None) if backward is None else backward.halves()
         )
 
-        def everywhere[S: (UnitScope, ConnScope)](
-            kind: type[S], policy: object
-        ) -> S | None:
-            return None if policy is None else kind(policy, None)
+        def whole_pass(conn: object, unit: object) -> Pass:
+            return Pass(
+                combines=(getattr(unit, "combine", None),),
+                sends=(Send(conn, 0, None),),
+                units=((UnitScope(unit, None), 0),),
+            )
 
         def each[S: (UnitScope, ConnScope)](
             kind: type[S], policy: object
@@ -227,10 +358,10 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
             return () if policy is None else (kind(policy, None),)
 
         return Scopes(
-            forward_unit=everywhere(UnitScope, forward_unit),
-            forward_conn=everywhere(ConnScope, forward_conn),
-            backward_unit=everywhere(UnitScope, backward_unit),
-            backward_conn=everywhere(ConnScope, backward_conn),
+            forward=whole_pass(forward_conn, forward_unit),
+            backward=(
+                None if backward is None else whole_pass(backward_conn, backward_unit)
+            ),
             update_unit=each(UnitScope, resolved.update_unit),
             update_conn=each(ConnScope, resolved.update_conn),
             prune_unit=each(UnitScope, resolved.prune_unit),
@@ -280,48 +411,62 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
         everything = joined == ((0, static.num_units),) or static.num_units == 0
         return UnitScope(policy, None if everything else joined)
 
-    def conns_of(
-        policy: object,
-        network: object,
-        blocks: list[object],
-        received_by: tuple[UnitScope | None, str] | None = None,
-    ) -> ConnScope:
-        """The connections that have one policy, as runs in each bucket."""
-        mine = network is not None and _same(network, policy)
-        sends = [block is not None and _same(block, policy) for block in blocks]
-        if received_by is not None:
-            # A pass: drop the blocks none of whose receiving units reduces.
-            receivers, end = received_by
-            reduces = np.zeros(static.num_units, bool)
-            if receivers is not None:
-                for start, stop in receivers.spans or ((0, static.num_units),):
-                    reduces[start:stop] = True
-            sends = [
-                send and bool(reduces[getattr(block, end)].any())
-                for send, block in zip(sends, record.blocks, strict=True)
-            ]
-        if mine and all(sends):
-            return ConnScope(policy, None)
+    def runs_of(sends: list[bool]) -> tuple[tuple[Span, ...], ...]:
+        """The runs of the blocks marked, joined, in each bucket."""
         per_bucket: list[list[Span]] = [[] for _ in range(num_buckets)]
         for runs, send in zip(layout.conn_runs, sends, strict=True):
             if send:
                 for run in runs:
                     per_bucket[run.bucket].append((run.start, run.stop))
-        return ConnScope(policy, tuple(_joined(spans) for spans in per_bucket))
+        return tuple(_joined(spans) for spans in per_bucket)
 
-    def one_unit(phase: ScopedPhase) -> UnitScope | None:
-        network, blocks = unit_cells(phase)
-        policy = _one(f"unit {phase}", network, blocks)
-        return None if policy is None else units_of(policy, network, blocks)
+    def conns_of(policy: object, network: object, blocks: list[object]) -> ConnScope:
+        """The connections that have one policy, as runs in each bucket."""
+        mine = network is not None and _same(network, policy)
+        sends = [block is not None and _same(block, policy) for block in blocks]
+        if mine and all(sends):
+            return ConnScope(policy, None)
+        return ConnScope(policy, runs_of(sends))
 
-    def one_conn(
-        phase: ScopedPhase, received_by: tuple[UnitScope | None, str]
-    ) -> ConnScope | None:
-        network, blocks = conn_cells(phase)
-        policy = _one(f"connection {phase}", network, blocks)
-        if policy is None:
+    def pass_of(name: PassName) -> Pass | None:
+        """One pass: its accumulators, what is sent into each, and who reads it."""
+        network_unit, unit_blocks = unit_cells(name)
+        policies, combines, index, of_unit = _receiving_groups(table, record, name)
+        if not policies:
             return None
-        return conns_of(policy, network, blocks, received_by)
+        reducers = tuple(
+            (units_of(policy, network_unit, unit_blocks), into)
+            for policy, into in zip(policies, index, strict=True)
+        )
+        network_conn, conn_blocks = conn_cells(name)
+        end = _RECEIVING_END[name]
+        sends: list[Send] = []
+        for policy in _distinct([network_conn, *conn_blocks]):
+            mine = network_conn is not None and _same(network_conn, policy)
+            # The accumulator each of this policy's blocks is reduced into: -1
+            # for a block that is another policy's, or that reaches no unit
+            # with a half in this pass.
+            into_of: list[int] = []
+            for block, cell in zip(record.blocks, conn_blocks, strict=True):
+                if cell is None or not _same(cell, policy):
+                    into_of.append(-1)
+                    continue
+                reached = np.unique(of_unit[getattr(block, end)])
+                reached = reached[reached >= 0]
+                if reached.size > 1:
+                    raise BuildError(
+                        f"{_show(block.path)} is sent, in the {name} pass, to "
+                        f"units that reduce in {reached.size} different ways; "
+                        f"that is not run yet"
+                    )
+                into_of.append(int(reached[0]) if reached.size else -1)
+            for into in sorted({k for k in into_of if k >= 0}):
+                marked = [k == into for k in into_of]
+                everything = mine and all(marked)
+                sends.append(
+                    Send(policy, into, None if everything else runs_of(marked))
+                )
+        return Pass(tuple(combines), tuple(sends), reducers)
 
     def each_unit(phase: ScopedPhase) -> tuple[UnitScope, ...]:
         network, blocks = unit_cells(phase)
@@ -337,12 +482,11 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
             for policy in _distinct([network, *blocks])
         )
 
-    forward_units, backward_units = one_unit("forward"), one_unit("backward")
+    forward = pass_of("forward")
+    assert forward is not None  # a network has a forward unit half
     return Scopes(
-        forward_unit=forward_units,
-        forward_conn=one_conn("forward", (forward_units, "dst")),
-        backward_unit=backward_units,
-        backward_conn=one_conn("backward", (backward_units, "src")),
+        forward=forward,
+        backward=pass_of("backward"),
         update_unit=each_unit("update"),
         update_conn=each_conn("update"),
         prune_unit=each_unit("prune"),

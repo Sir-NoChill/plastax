@@ -680,9 +680,11 @@ def test_connections_into_units_with_no_backward_half_are_left_out() -> None:
     """The head sends back to the middle's units, which reduce nothing."""
     net = linear(backward=None)
     built = Built(net)
-    scope = phase_scopes(net, built.static).backward_conn
+    backward = phase_scopes(net, built.static).backward
+    assert backward is not None
+    (scope,) = backward.sends
 
-    assert scope is not None and scope.spans is not None
+    assert scope.spans is not None
     runs = {
         (run.bucket, run.start, run.stop)
         for path in (("first", "weight"),)
@@ -707,20 +709,26 @@ def test_a_backward_pass_given_to_one_layer_alone_writes_its_units_alone(
 
     # The middle's units are handed nothing (the head sends nothing back) and have
     # no seed, so they are written zero; no other unit is written at all.
-    assert phase_scopes(net, built.static).backward_unit is not None
+    assert phase_scopes(net, built.static).backward is not None
     np.testing.assert_array_equal(np.asarray(built.state.units["grad"]), 0.0)
 
 
-def test_a_different_backward_pass_on_one_layer_is_refused() -> None:
+@pytest.mark.parametrize(("batch", "layout"), WAYS)
+def test_a_second_backward_connection_policy_on_one_layer_runs(
+    batch: int | None, layout: str
+) -> None:
+    """Two instances of the same rule: two policies, each over its own layers."""
     other = px.policies.Backward(conn=SendGrad(), unit=_keep)
+    net = linear(backward=other)
+    built = backward_step(net, batch, layout)
+    backward = phase_scopes(net, built.static).backward
 
-    with pytest.raises(BuildError) as refused:
-        linear(backward=other).build(KEY)
-
-    message = str(refused.value)
-    assert "middle.weight  (connections)" in message
-    assert "backward" in message and "the network has SendGrad" in message
-    assert "two different backward passes" in message
+    assert backward is not None and len(backward.sends) == 2
+    assert len(backward.combines) == 1  # every unit reduces with one sum
+    for layer, expected in gradients().items():
+        np.testing.assert_allclose(
+            built.units(layer, "units", column="grad"), expected, rtol=1e-5
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -770,10 +778,341 @@ def test_connections_with_no_forward_half_send_nothing_forward(
 def test_connections_into_units_with_no_forward_half_are_left_out() -> None:
     net = linear(forward=px.policies.Forward(unit=None))
     built = Built(net)
-    scope = phase_scopes(net, built.static).forward_conn
+    (scope,) = phase_scopes(net, built.static).forward.sends
     (middle,) = built.layout.conn_runs[
         built.table.conn_paths.index(("middle", "weight"))
     ]
 
-    assert scope is not None and scope.spans is not None
+    assert scope.spans is not None
     assert (middle.start, middle.stop) not in scope.spans[middle.bucket]
+
+
+# --------------------------------------------------------------------------- #
+# Two unit policies in one pass
+# --------------------------------------------------------------------------- #
+class TanhSum(px.policies.ForwardUnitPolicy):
+    combine = px.monoid.sum_
+
+    def apply(
+        self, u: px.UnitView, i: px.UnitIdx, g: None, acc: jax.Array
+    ) -> px.UnitWrite:
+        return px.UnitWrite.of((px.ACTIVATION, jnp.tanh(acc)))
+
+
+class TanhGrad(px.policies.BackwardUnitPolicy):
+    """dL/d(pre-activation) of a tanh unit, from its activation."""
+
+    combine = px.monoid.sum_
+
+    def apply(
+        self, u: px.UnitView, i: px.UnitIdx, g: None, acc: jax.Array
+    ) -> px.UnitWrite:
+        slope = 1.0 - u[px.ACTIVATION, i] ** 2
+        return px.UnitWrite.of((GRAD, (acc + u[SEED, i]) * slope))
+
+
+class MaxOfInputs(px.policies.ForwardUnitPolicy):
+    """A unit that takes the largest of what arrives, where the others add."""
+
+    combine = px.monoid.max_
+
+    def apply(
+        self, u: px.UnitView, i: px.UnitIdx, g: None, acc: jax.Array
+    ) -> px.UnitWrite:
+        return px.UnitWrite.of((px.ACTIVATION, acc))
+
+
+class TanhWhere(px.policies.ForwardUnitPolicy):
+    """One policy with the layer test written inside it: tanh for some unit ids."""
+
+    combine = px.monoid.sum_
+
+    def __init__(self, start: int, stop: int) -> None:
+        self.start, self.stop = start, stop
+
+    def apply(
+        self, u: px.UnitView, i: px.UnitIdx, g: None, acc: jax.Array
+    ) -> px.UnitWrite:
+        inside = (i >= self.start) & (i < self.stop)
+        return px.UnitWrite.of((px.ACTIVATION, jnp.where(inside, jnp.tanh(acc), acc)))
+
+
+_tanh = px.policies.Forward(unit=TanhSum())
+_tanh_grad = px.policies.Backward(unit=TanhGrad())
+
+
+def mixed_net(
+    hidden: dict[str, Any] | None = None, **attributes: Any
+) -> type[px.Network[None]]:
+    """inputs -> first -> middle -> head, the two hidden layers given `hidden`.
+
+    The network's own units add and are written the sum: the head is linear.
+    """
+    hidden = {"forward": _tanh, "backward": _tanh_grad} if hidden is None else hidden
+
+    class Mixed(pxl.Module):
+        def setup(self) -> None:
+            self.first = Dense(4, bias=False, init=px.init.array(W1), **hidden)
+            self.middle = Dense(3, bias=False, init=px.init.array(W2), **hidden)
+            self.head = Dense(2, bias=False, init=px.init.array(W3))
+
+        def __call__(self, x: Units) -> Units:
+            return self.head(self.middle(self.first(x)))
+
+    fields = {
+        "forward": px.policies.Forward(conn=LinearForward(), unit=Summed()),
+        "backward": BACKWARD,
+        "loss": SquaredError(),
+        "extra_unit_fields": (GRAD, SEED, SEEN),
+        **attributes,
+    }
+    return network(Mixed(), **fields)
+
+
+def tanh_reference() -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Each layer's activations, and dL/d(pre-activation), for tanh, tanh, linear."""
+
+    def run(h1: jax.Array, h2: jax.Array, h3: jax.Array) -> tuple[jax.Array, Any]:
+        a1 = jnp.tanh(W1 @ X + h1)
+        a2 = jnp.tanh(W2 @ a1 + h2)
+        y = W3 @ a2 + h3
+        return 0.5 * jnp.sum((y - TARGET) ** 2), (a1, a2, y)
+
+    zeros = (jnp.zeros(4), jnp.zeros(3), jnp.zeros(2))
+    grads, acts = jax.grad(run, argnums=(0, 1, 2), has_aux=True)(*zeros)
+    names = ("first", "middle", "head")
+    return (
+        dict(zip(names, map(np.asarray, acts), strict=True)),
+        dict(zip(names, map(np.asarray, grads), strict=True)),
+    )
+
+
+@pytest.mark.parametrize(("batch", "layout"), WAYS)
+def test_tanh_units_beside_linear_units_match_jax_grad(
+    batch: int | None, layout: str
+) -> None:
+    built = backward_step(mixed_net(), batch, layout)
+    activations, gradients_ = tanh_reference()
+
+    for layer in ("first", "middle", "head"):
+        np.testing.assert_allclose(
+            built.units(layer, "units", column="activation"),
+            activations[layer],
+            rtol=1e-5,
+            atol=1e-6,  # one activation is a sum that nearly cancels
+        )
+        np.testing.assert_allclose(
+            built.units(layer, "units", column="grad"),
+            gradients_[layer],
+            rtol=1e-4,
+            atol=1e-6,
+        )
+
+
+def test_unit_policies_with_one_combine_share_one_accumulator() -> None:
+    net = mixed_net()
+    forward = phase_scopes(net, Built(net).static).forward
+
+    assert len(forward.units) == 2  # the tanh units, and the rest
+    assert len(forward.combines) == 1
+    # One connection policy into one accumulator: the sweep of a plain network.
+    (send,) = forward.sends
+    assert send.spans is None
+
+
+@pytest.mark.parametrize(("batch", "layout"), WAYS)
+def test_units_that_reduce_differently_have_an_accumulator_each(
+    batch: int | None, layout: str
+) -> None:
+    """The hidden units take the largest input; the head adds."""
+    hidden = {"forward": px.policies.Forward(unit=MaxOfInputs())}
+    net = mixed_net(hidden, backward=None)
+    built = backward_step(net, batch, layout)
+    forward = phase_scopes(net, built.static).forward
+
+    assert len(forward.combines) == 2
+    assert sorted(send.into for send in forward.sends) == [0, 1]
+    a1 = (W1 * np.asarray(X)).max(axis=1)
+    a2 = (W2 * a1).max(axis=1)
+    for layer, expected in (("first", a1), ("middle", a2), ("head", W3 @ a2)):
+        np.testing.assert_allclose(
+            built.units(layer, "units", column="activation"), expected, rtol=1e-5
+        )
+
+
+@pytest.mark.parametrize("batch", [None, 2])
+def test_two_unit_policies_equal_one_policy_with_the_layer_test_inside(
+    batch: int | None,
+) -> None:
+    # Forward only: no loss, so a step needs no targets.
+    plain = {"backward": None, "loss": None}
+    two = Built(mixed_net(hidden={"forward": _tanh}, **plain)).step(batch)
+    start = two.layout.unit_runs[two.table.unit_paths.index(("first", "units"))][0]
+    stop = two.layout.unit_runs[two.table.unit_paths.index(("middle", "units"))][1]
+    merged = px.policies.Forward(conn=LinearForward(), unit=TanhWhere(start, stop))
+    one = Built(mixed_net(hidden={}, forward=merged, **plain)).step(batch)
+
+    np.testing.assert_allclose(
+        np.asarray(two.state.units["activation"]),
+        np.asarray(one.state.units["activation"]),
+        rtol=1e-6,
+    )
+
+
+class GrowAnywhere(px.policies.ScoreAddConnPolicy[None]):
+    max_new_per_level = 1
+
+    def score(
+        self, u: px.UnitView, src: px.UnitIdx, dst: px.UnitIdx, g: None
+    ) -> jax.Array:
+        return jnp.float32(1.0)
+
+    def init(
+        self, u: px.UnitView, src: px.UnitIdx, dst: px.UnitIdx, g: None
+    ) -> px.ConnWrite:
+        return px.ConnWrite.of((px.WEIGHT, 0.0))
+
+
+def test_growth_that_belongs_to_one_layer_is_still_refused() -> None:
+    net = network(three_layers(grow=px.policies.Grow(conn=GrowAnywhere())))
+
+    with pytest.raises(BuildError) as refused:
+        net.build(KEY)
+
+    message = str(refused.value)
+    assert "middle.weight  (connections)" in message
+    assert "GrowAnywhere" in message and "the network has none" in message
+    assert "Growth that belongs to one layer" in message
+
+
+# --------------------------------------------------------------------------- #
+# The toy without its growth: tanh, tanh, linear; SGD beside a DeepR layer
+# --------------------------------------------------------------------------- #
+LR = 0.05
+L1 = 1.0  # a strong pull toward zero, so that weights cross it within a few steps
+CROSSED = px.FieldSpec("crossed", np.bool_, False)
+
+
+class DeepR(px.policies.UpdateConnPolicy):
+    """The gradient step with a pull toward zero; notes a weight that changed sign.
+
+    DeepR without its noise, which waits for a policy's own random numbers.
+    """
+
+    def incoming(
+        self,
+        u: px.UnitView,
+        dst: px.UnitIdx,
+        src: px.UnitIdx,
+        c: px.ConnView,
+        cid: px.ConnIdx,
+        g: None,
+    ) -> px.ConnWrite:
+        w = c[px.WEIGHT, cid]
+        grad = u[GRAD, dst] * u[px.ACTIVATION, src]
+        new = w - LR * (grad + L1 * jnp.sign(w))
+        return px.ConnWrite.of((px.WEIGHT, new), (CROSSED, w * new < 0.0))
+
+    def outgoing(
+        self,
+        u: px.UnitView,
+        src: px.UnitIdx,
+        dst: px.UnitIdx,
+        c: px.ConnView,
+        cid: px.ConnIdx,
+        g: None,
+    ) -> px.ConnWrite:
+        return px.ConnWrite.of()
+
+
+class SignCrossed(px.policies.PruneConnPolicy):
+    def predicate(
+        self, u: px.UnitView, c: px.ConnView, cid: px.ConnIdx, g: None
+    ) -> jax.Array:
+        return c[CROSSED, cid]
+
+
+def toy() -> type[px.Network[None]]:
+    class Toy(pxl.Module):
+        def setup(self) -> None:
+            tanh = {"forward": _tanh, "backward": _tanh_grad}
+            self.first = Dense(4, bias=False, init=px.init.array(W1), **tanh)
+            self.middle = Dense(
+                3,
+                bias=False,
+                init=px.init.array(W2),
+                **tanh,
+                update=px.policies.Update(conn=DeepR()),
+                prune=px.policies.Prune(conn=SignCrossed()),
+            )
+            self.head = Dense(2, bias=False, init=px.init.array(W3))
+
+        def __call__(self, x: Units) -> Units:
+            return self.head(self.middle(self.first(x)))
+
+    return network(
+        Toy(),
+        forward=px.policies.Forward(conn=LinearForward(), unit=Summed()),
+        backward=BACKWARD,
+        loss=SquaredError(),
+        optimizer=px.optim.sgd(LR, GRAD),
+        extra_unit_fields=(GRAD, SEED, SEEN),
+        extra_conn_fields=(SLOT, CROSSED),
+    )
+
+
+def weights_of(built: Built, layer: str, before: str | None) -> np.ndarray:
+    """A layer's weights as a matrix, zero where a connection has been removed."""
+    (run,) = built.layout.conn_runs[built.table.conn_paths.index((layer, "weight"))]
+    bucket = {
+        k: np.asarray(v)[run.start : run.stop]
+        for k, v in built.state.conns[run.bucket].items()
+    }
+    rows = built.layout.unit_runs[built.table.unit_paths.index((layer, "units"))]
+    first_source = (
+        0
+        if before is None
+        else built.layout.unit_runs[built.table.unit_paths.index((before, "units"))][0]
+    )
+    live = ~bucket["dead"]
+    sources = bucket["from_id"][live] - first_source
+    matrix = np.zeros((rows[1] - rows[0], sources.max() + 1), np.float32)
+    matrix[bucket["to_id"][live] - rows[0], sources] = bucket["weight"][live]
+    return matrix
+
+
+def test_the_toy_without_growth_trains_as_the_same_arithmetic_in_numpy() -> None:
+    """SGD on the first layer and the head; DeepR and its pruning on the middle."""
+    net = toy()
+    built = Built(net)
+    step = px.make_step(net, built.static)
+    w1, w2, w3 = W1.copy(), W2.copy(), W3.copy()
+    alive = np.ones_like(w2, bool)
+    removed = 0
+
+    for _ in range(6):
+        built.state = step(built.state, px.StepInputs(inputs=X, targets=TARGET)).state
+
+        def loss(a: jax.Array, b: jax.Array, c: jax.Array) -> jax.Array:
+            y = c @ jnp.tanh(b @ jnp.tanh(a @ X))
+            return 0.5 * jnp.sum((y - TARGET) ** 2)
+
+        g1, g2, g3 = jax.grad(loss, argnums=(0, 1, 2))(w1, w2 * alive, w3)
+        w1, w3 = w1 - LR * np.asarray(g1), w3 - LR * np.asarray(g3)
+        stepped = w2 - LR * (np.asarray(g2) + L1 * np.sign(w2))
+        crossed = alive & (w2 * stepped < 0.0)
+        w2 = np.where(alive, stepped, w2)
+        alive &= ~crossed
+        removed += int(crossed.sum())
+
+        np.testing.assert_allclose(weights_of(built, "first", None), w1, rtol=2e-4)
+        np.testing.assert_allclose(
+            weights_of(built, "middle", "first"), w2 * alive, rtol=2e-4, atol=1e-6
+        )
+        np.testing.assert_allclose(weights_of(built, "head", "middle"), w3, rtol=2e-4)
+
+    # The test has something to show: the middle layer lost connections, and only it.
+    assert removed > 0
+    assert built.conns("middle", "weight").size == alive.sum()
+    assert built.conns("first", "weight").size == W1.size
+    assert built.conns("head", "weight").size == W3.size

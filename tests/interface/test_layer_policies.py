@@ -348,19 +348,21 @@ def test_a_layer_given_the_networks_own_policy_is_not_an_override() -> None:
 
 
 def test_a_network_with_a_layer_policy_is_refused_naming_layer_and_policies() -> None:
-    # A second forward pass: two connection halves that are not the same object.
-    net = network(
-        two_layers(forward=px.policies.Forward(conn=Both()), bias=False),
-    )
+    # Pruning the units of a layer, in a network with no unit capacity.
+    class Never(px.policies.PruneUnitPolicy):
+        def predicate(self, u: px.UnitView, i: px.UnitIdx, g: Any) -> jax.Array:
+            return jnp.bool_(False)
+
+    net = network(two_layers(prune=px.policies.Prune(unit=Never()), bias=False))
 
     with pytest.raises(pxl.BuildError) as refused:
         net.init(KEY)
 
     message = str(refused.value)
     assert "Net cannot be run yet" in message
-    assert "middle.weight  (connections)" in message
-    assert "forward" in message and "Both" in message
-    assert "the network has WeightedSum" in message
+    assert "middle.units  (units)" in message
+    assert "prune" in message and "Never" in message
+    assert "the network has none" in message
     assert "Net.policy_table()" in message
     # The table itself is still there to read.
     assert net.policy_table().overrides()

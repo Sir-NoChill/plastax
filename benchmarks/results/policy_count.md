@@ -81,3 +81,65 @@ A likely reason, not measured: the masked form is one elementwise select over wh
 per level, which XLA fuses; the run form is a slice and an update of each written column per
 run, which it does not, and on a network this narrow the step is bound by the number of
 operations and not by their size.
+
+## What XLA fuses, and why the run form lost
+
+`benchmarks/compiled_ops.py` counts the operations left in the compiled step and lists what
+each fusion contains. 128 layers of 64 units, one policy. "Masked" is `439e4d6`, "runs" is
+`af3fe5b`.
+
+| Step | Device | Form | Fusions | Copies | Per layer | Step, min (ms) |
+|---|---|---|---|---|---|---|
+| forward only | CPU | masked | 642 | 2 | 5.0 | 1.26 |
+| | | runs | 642 | 129 | 6.0 | 1.44 |
+| | GPU | masked | 227 | 2 | 1.8 | 0.99 |
+| | | runs | 386 | 122 | 4.0 | 1.49 |
+| full | CPU | masked | 1670 | 1 | 13.1 | 2.71 |
+| | | runs | 1540 | 254 | 14.0 | 3.65 |
+| | GPU | masked | 453 | 129 | 4.5 | 2.53 |
+| | | runs | 769 | 375 | 8.9 | 3.35 |
+
+A network this narrow is bound by the number of operations: about 1.6 to 2.0 microseconds
+each on the CPU. Time follows the count, not the size of the arrays.
+
+**The two backends fuse differently.** One level of the forward pass, masked form:
+
+- CPU, five operations: the null-slot index (`select` over the bucket), the map (two
+  gathers and a multiply), the `scatter`, the apply (`tanh` and a `select` over every
+  unit), and the accumulator reset (a `select` over every unit). Nothing is fused into the
+  scatter.
+- GPU, two operations: one fusion with the `scatter` at its root that takes in the
+  null-slot `select`, the gathers, the multiply **and the previous level's apply**; and
+  the accumulator reset. An elementwise expression over a whole column is fused into
+  whatever reads it, so the masked apply never becomes a kernel of its own.
+
+**The run form breaks that on the GPU.** Writing a run is a `dynamic-update-slice`. It is
+not fused into the next level's scatter, so the apply becomes a kernel again, and it is not
+done in place, so each level also copies the column. The forward pass goes from 1.8 to 4.0
+operations per layer. On the CPU the fusions are the same and the copies are added.
+
+**Two changes tried on the masked form** (not in the code):
+
+| Change | CPU ops | CPU step (ms) | GPU ops | GPU step (ms) |
+|---|---|---|---|---|
+| as it is | 1671 | 2.79 | 582 | 2.53 |
+| no accumulator reset after a unit is written | 1419 | 2.42 | 707 | 2.50 |
+| a dead connection sends its monoid's identity, in place of the null-slot index | 1416 | 2.64 | 582 | 2.48 |
+| both | 1164 | 2.38 | 707 | 2.54 |
+
+On the CPU each removes one operation per level and pass, 30% fewer operations and 15% less
+time together. On the GPU neither helps: the index `select` was already fused into the
+scatter, and dropping the reset left more operations, not fewer. In a wide network
+(8 layers of 512) none of this moves the time on either device.
+
+What this says about writing code XLA can fuse:
+
+- Whole-column elementwise expressions (a `where` over every unit) are cheap: on the GPU
+  they fuse into their reader. Prefer them to writing a slice.
+- A slice write (`dynamic-update-slice`) is a fusion boundary and a copy. Use it where the
+  work saved is large, not to save a cheap elementwise apply.
+- A `scatter` is a fusion root on the GPU and takes its inputs in; on the CPU it stands
+  alone. What feeds it costs nothing extra on the GPU and one operation each on the CPU.
+- The floor for this design on the GPU is about two kernels per level and pass. Going
+  below it means one kernel that gathers, maps and adds for a whole bucket, which is what
+  the fused Triton kernel does for forward and prune.

@@ -55,9 +55,12 @@ These are design decisions already made. Violating one is a failed change
    events are bucket growth (`state.grow_bucket`) and level reassignment
    (`topo.resort`) — both host-side, both producing a new `NetworkStatic`.
 3. **Live counts are derived** from tombstone (`DEAD`) masks, never stored.
-4. **Dead slots via the null-slot trick** (redirect index to `num_units` /
-   bucket capacity so `segment_reduce` with `FILL_OR_DROP` drops it). Never a
-   boolean-masked gather that changes shape.
+4. **Dead slots never change a shape.** A dead connection is silenced in place:
+   in the edge sweep it sends its monoid's identity (a select on the values,
+   which fuses into the map), and elsewhere, and for integer values, its index
+   is redirected to `num_units` / bucket capacity so `segment_reduce` with
+   `FILL_OR_DROP` drops it (the null-slot trick). Never a boolean-masked gather
+   that changes shape.
 5. **The step is shape-preserving on the state pytree** so every leaf donates;
    the "donated buffers were not usable" warning is promoted to a **hard error**
    in CI (`pyproject.toml` filterwarnings).
@@ -151,6 +154,41 @@ semi-internal but tests reach into them — renaming still has blast radius.
   silence it with a rule-scoped ignore and explain why in a comment —
   never weaken the mypy gate.
 - Full toolchain reference: `docs/development/tooling.md`.
+
+---
+
+## Performance-sensitive code: what XLA fuses
+
+A step is traced to many small array operations and XLA fuses some of them into
+one kernel. A network of narrow layers is bound by the **number** of compiled
+operations, not their size, so how code is written decides its speed. Measured
+2026-11-24 (`benchmarks/results/policy_count.md`); check a change the same way,
+on **both** devices, with `benchmarks/compiled_ops.py`, which counts the
+operations left in a compiled step and lists what each fusion contains.
+
+- **The CPU and the GPU compile the same step differently, so the lowering may
+  depend on the device.** On the GPU a `scatter` is a fusion root that takes in
+  what feeds it (gathers, selects, the previous level's apply): about two
+  kernels per level of a pass. On the CPU nothing fuses into a scatter: about
+  five operations per level. A change that removes an operation on one can add
+  one on the other; `phases.resets_written_accumulators` is an example, on for
+  the GPU and off for the CPU.
+- **Prefer an elementwise expression over a whole column** (`jnp.where(mask,
+  new, old)`). On the GPU it fuses into whatever reads it and costs no kernel.
+- **A slice write is a fusion boundary and a copy.** `x.at[a:b].set(v)` becomes
+  a `dynamic-update-slice`: the reader after it cannot fuse through it, and the
+  column is copied because it is not updated in place. Use it where the work it
+  saves is large (a policy that applies to one layer's run of a shared bucket),
+  not to skip a cheap elementwise function. Applying units over the runs of one
+  level in place of a mask made a deep network 23 to 42% slower.
+- **Put a mask on the values, not on the indices, of a scatter** where the
+  values have an identity. A select on the values joins the fusion that
+  computes them; a select on the indices is an operation of its own on the CPU.
+- **A device-dependent choice needs a proof that the result is the same**, and
+  a test that runs both forms on whole steps, since CI compiles for the CPU
+  only.
+- Time on a quiet machine and report the minimum; medians moved by a factor of
+  two under load. A `perf` commit cites its numbers.
 
 ---
 

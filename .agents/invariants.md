@@ -50,11 +50,24 @@ mask; there is no maintained counter.
   slots default `DEAD=True` (`_types.py:120`). `tests/test_update_prune.py`
   checks derived counts after pruning.
 
-### 4. Dead slots via the null-slot trick
+### 4. Dead slots never change a shape
 
-Dead connections are dropped by redirecting their target index to `num_units`
-(or the bucket capacity) — out of range for `segment_reduce` with
-`mode=FILL_OR_DROP`. **Never** a boolean-masked gather that changes shape.
+A dead connection is silenced where it sits. Two forms, both static-shaped:
+
+- **The identity value** (the edge sweep, `sweep._accumulate_into`, for floating
+  values): what a dead connection sends is replaced by its monoid's identity,
+  so reducing it changes nothing. Its target index is left as it is; a dead
+  slot's stale target is a valid unit id.
+- **The null slot** (everywhere else, and for integer or boolean values, which
+  have no infinity to be the identity of a max or a min): the target index is
+  redirected to `num_units` (or the bucket capacity), out of range for
+  `segment_reduce` with `mode=FILL_OR_DROP`.
+
+**Never** a boolean-masked gather that changes shape.
+
+The identity form was added 2026-11-24 (owner): a select on the values fuses
+into the map on every backend, where a select on the indices is a separate
+operation on the CPU (`benchmarks/results/policy_count.md`).
 
 - *Why:* a shape-changing gather would make the step non-jit-stable and break
   donation; the null-slot keeps everything static-shaped.

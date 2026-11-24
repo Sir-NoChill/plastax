@@ -143,3 +143,26 @@ What this says about writing code XLA can fuse:
 - The floor for this design on the GPU is about two kernels per level and pass. Going
   below it means one kernel that gathers, maps and adds for a whole bucket, which is what
   the fused Triton kernel does for forward and prune.
+
+## What was kept, 2026-11-24
+
+The apply over unit runs was reverted to the masked apply. Two changes went in:
+
+- A dead connection sends its monoid's identity in the edge sweep, for every device.
+  Integer and boolean values keep the null-slot index: they have no infinity to be the
+  identity of a max or a min.
+- The accumulator of a written unit is not reset when the step is compiled for the CPU
+  (`phases.resets_written_accumulators`). It is kept on the GPU, where XLA compiles fewer
+  operations with it.
+
+Full step, one policy, after both:
+
+| Network | Device | Operations before | after | Step before (ms) | after |
+|---|---|---|---|---|---|
+| 128 layers x 64 | CPU | 1671 | 1164 | 2.79 | 2.27 |
+| 8 layers x 512 | CPU | 111 | 84 | 8.84 | 7.52 |
+| 128 layers x 64 | GPU | 582 | 582 | 2.53 | 2.56 |
+| 8 layers x 512 | GPU | 37 | 37 | 2.44 | 2.39 |
+
+The deep CPU figure is the minimum of three runs of 30 steps (2.26, 2.27, 2.29); the
+machine's load average was 15 while these were taken, and one run in four read 4.25.

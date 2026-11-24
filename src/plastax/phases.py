@@ -1148,6 +1148,27 @@ class _Walk:
         return units, accs
 
 
+def resets_written_accumulators() -> bool:
+    """Whether a pass resets a unit's accumulator once the unit is written.
+
+    The reset is never read: every pass here starts from fresh accumulators,
+    finalizes each unit at most once (a level is visited once, and a pass with
+    no levels finalizes once), and drops the accumulators when it ends. The
+    only reader of a unit's accumulator is that unit's own apply, kept only
+    where the unit is being finalized. So leaving it out changes no result,
+    and `tests/interface/test_layer_phases.py` checks that on whole steps.
+
+    Whether it is worth leaving out depends on what the step is compiled for.
+    On the CPU the reset is one operation per level and pass, a tenth of a
+    narrow network's step. On a GPU, XLA compiles the step into fewer kernels
+    with it than without (`benchmarks/results/policy_count.md`).
+
+    Returns:
+        False when the step is compiled for the CPU, True otherwise.
+    """
+    return jax.default_backend() != "cpu"
+
+
 def _walk_of(pass_: Any, static: NetworkStatic, *, forward: bool) -> _Walk:
     """Build the accumulate and apply functions of a pass.
 
@@ -1182,9 +1203,10 @@ def _walk_of(pass_: Any, static: NetworkStatic, *, forward: bool) -> _Walk:
         )
         for send in pass_.sends
     )
+    reset = resets_written_accumulators()
     applies = tuple(
         (
-            build_apply(scope.policy, num_units=num_units),
+            build_apply(scope.policy, num_units=num_units, reset=reset),
             into,
             _scope_mask(scope.spans, num_units),
         )

@@ -180,20 +180,36 @@ def _accumulate_into[GS](
                 targets, cut(other_id, span), jnp.arange(*span)
             )
 
-            # Null-slot trick: a dead conn's target is pushed to num_units (one
-            # past the end), so segment_reduce's FILL_OR_DROP mode drops its
-            # contribution instead of a shape-changing masked gather.
-            null_target_id = jnp.where(cut(dead, span), num_units, targets)
+            # A dead conn sends its monoid's identity, so reducing it changes
+            # nothing: no shape-changing masked gather. The value is replaced
+            # and not the index (the null-slot trick the rest of the engine
+            # uses) because a select on the values fuses into the map on every
+            # backend, while a select on the indices is an operation of its own
+            # wherever the scatter does not take its inputs in, as on the CPU.
+            # A dead slot's stale target is a valid unit id, and one that were
+            # not would be dropped by segment_reduce.
+            dead_span = cut(dead, span)
 
             def combine_leaf(
                 monoid: Monoid[Any],
                 prev: jax.Array,
                 data: jax.Array,
-                null_target_id: jax.Array = null_target_id,
+                targets: jax.Array = targets,
+                dead_span: jax.Array = dead_span,
             ) -> jax.Array:
+                if jnp.issubdtype(data.dtype, jnp.floating):
+                    silent = dead_span.reshape(dead_span.shape + (1,) * (data.ndim - 1))
+                    data = jnp.where(silent, monoid.identity_for(data.dtype), data)
+                    into = targets
+                else:
+                    # An integer or boolean value has no infinity to be the
+                    # identity of a max or a min, so here the index is moved:
+                    # a dead conn's target is pushed one past the end and
+                    # segment_reduce drops it.
+                    into = jnp.where(dead_span, num_units, targets)
                 bucket_reduced = monoid.segment_reduce(
                     data,
-                    null_target_id,
+                    into,
                     num_units,
                     indices_are_sorted=indices_are_sorted,
                 )
@@ -217,6 +233,7 @@ def _apply_masked[GS](
     combine: MonoidTree,
     *,
     num_units: int,
+    reset: bool = True,
 ) -> ApplyFn[GS]:
     """Merge a masked, vmapped apply pass into units and reset finalized acc.
 
@@ -231,6 +248,13 @@ def _apply_masked[GS](
     A slot holding no live unit (see `state.live_unit_mask`) is never
     finalized: its columns keep their values and its accumulator is left
     alone.
+
+    With `reset` off the accumulator is returned as it was. That gives the same
+    units whenever no unit is finalized twice between two fresh accumulators
+    and the accumulator is discarded afterwards: the only reader of a unit's
+    accumulator is its own apply, whose result is kept only where the mask is
+    set, so the value left behind for a finalized unit is never used again.
+    The caller answers for those two conditions.
     """
 
     def apply(units: Columns, acc: Any, g: GS, mask: jax.Array) -> tuple[Columns, Any]:
@@ -252,6 +276,9 @@ def _apply_masked[GS](
         new_units: Columns = dict(units)
         for name, written in batched_writes.items():
             new_units[name] = jnp.where(mask, written, units[name])
+
+        if not reset:
+            return new_units, acc
 
         def reset_leaf(monoid: Monoid[Any], leaf: jax.Array) -> jax.Array:
             return jnp.where(mask, monoid.identity_for(leaf.dtype), leaf)
@@ -300,7 +327,10 @@ def build_forward_accumulate[GS](
 
 
 def build_forward_apply[GS](
-    fu: ForwardUnitPolicy[object, GS], *, num_units: int
+    fu: ForwardUnitPolicy[object, GS],
+    *,
+    num_units: int,
+    reset: bool = True,
 ) -> ApplyFn[GS]:
     """Build a vmapped apply step over destination units.
 
@@ -311,12 +341,15 @@ def build_forward_apply[GS](
         fu: The unit half of the forward pass, defining the apply function
             and the accumulator monoid.
         num_units: Total number of units.
+        reset: Whether a finalized unit's accumulator is reset to identity.
+            Off, it is left as it was, which is sound only under the
+            conditions `_apply_masked` states.
 
     Returns:
-        Apply function merging finalized units' writes and resetting their
-        accumulator to identity.
+        Apply function merging finalized units' writes and, with `reset`,
+        resetting their accumulator to identity.
     """
-    return _apply_masked(fu.apply, fu.combine, num_units=num_units)
+    return _apply_masked(fu.apply, fu.combine, num_units=num_units, reset=reset)
 
 
 def build_forward_sweep[GS](
@@ -427,7 +460,10 @@ def build_backward_accumulate[GS](
 
 
 def build_backward_apply[GS](
-    bu: BackwardUnitPolicy[object, GS], *, num_units: int
+    bu: BackwardUnitPolicy[object, GS],
+    *,
+    num_units: int,
+    reset: bool = True,
 ) -> ApplyFn[GS]:
     """Build a vmapped apply step over source units.
 
@@ -438,12 +474,15 @@ def build_backward_apply[GS](
         bu: The unit half of the backward pass, defining the apply function
             and the accumulator monoid.
         num_units: Total number of units.
+        reset: Whether a finalized unit's accumulator is reset to identity.
+            Off, it is left as it was, which is sound only under the
+            conditions `_apply_masked` states.
 
     Returns:
-        Apply function merging finalized units' writes and resetting their
-        accumulator to identity.
+        Apply function merging finalized units' writes and, with `reset`,
+        resetting their accumulator to identity.
     """
-    return _apply_masked(bu.apply, bu.combine, num_units=num_units)
+    return _apply_masked(bu.apply, bu.combine, num_units=num_units, reset=reset)
 
 
 def build_backward_sweep[GS](

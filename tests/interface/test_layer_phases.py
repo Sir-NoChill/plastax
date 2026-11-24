@@ -1116,3 +1116,147 @@ def test_the_toy_without_growth_trains_as_the_same_arithmetic_in_numpy() -> None
     assert built.conns("middle", "weight").size == alive.sum()
     assert built.conns("first", "weight").size == W1.size
     assert built.conns("head", "weight").size == W3.size
+
+
+# --------------------------------------------------------------------------- #
+# The accumulator of a written unit: reset or left, the same result
+# --------------------------------------------------------------------------- #
+class TwoLevels(pxl.Module):
+    """`h[:2]` is fed by the input and `h[2:]` by nothing: one block, two levels."""
+
+    def setup(self) -> None:
+        self.hidden = pxl.CreateUnits()
+        self.feed = pxl.CreateConnections()
+        self.z = pxl.CreateUnits()
+        self.out = pxl.CreateConnections()
+
+    def __call__(self, x: Units) -> Units:
+        h = self.hidden(shape=(4,))
+        self.feed(x[None, :], h[:2, None])
+        z = self.z(shape=(2,))
+        self.out(h[None, :], z[:, None])
+        return z
+
+
+class Skip(pxl.Module):
+    """A unit fed from two levels: its accumulator is carried across two buckets."""
+
+    def setup(self) -> None:
+        self.hidden = Dense(4, bias=False)
+        self.z = pxl.CreateUnits()
+        self.deep = pxl.CreateConnections()
+        self.skip = pxl.CreateConnections()
+
+    def __call__(self, x: Units) -> Units:
+        h = self.hidden(x)
+        z = self.z(shape=(2,))
+        self.deep(h[None, :], z[:, None])
+        self.skip(x[None, :], z[:, None])
+        return z
+
+
+def trained(topology: Any) -> Any:
+    return lambda: network(
+        topology(),
+        forward=px.policies.Forward(conn=LinearForward(), unit=Summed()),
+        backward=BACKWARD,
+        loss=SquaredError(),
+        update=px.policies.Update(conn=Halve()),
+        extra_unit_fields=(GRAD, SEED, SEEN),
+    )
+
+
+@pytest.mark.parametrize(
+    "make",
+    [mixed_net, toy, linear, trained(TwoLevels), trained(Skip)],
+    ids=["tanh_and_linear", "toy", "linear", "two_levels", "skip"],
+)
+@pytest.mark.parametrize(("batch", "layout"), WAYS)
+def test_leaving_a_written_units_accumulator_alone_changes_nothing(
+    make: Any, batch: int | None, layout: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every column of the state is the same, bit for bit, with and without the reset.
+
+    A step compiled for the CPU leaves the reset out and one for a GPU keeps it
+    (`phases.resets_written_accumulators`); this runs both here.
+    """
+    import plastax.phases as phases
+
+    states = []
+    for reset in (True, False):
+        monkeypatch.setattr(phases, "resets_written_accumulators", lambda r=reset: r)
+        net = make()  # a new class each time, so a new compiled step
+        built = Built(net)
+        step = px.make_step(net, built.static, batch_size=batch, layout=layout)
+        x = X if batch is None else jnp.stack([X] * batch)
+        t = TARGET if batch is None else jnp.stack([TARGET] * batch)
+        for _ in range(3):
+            built.state = step(built.state, px.StepInputs(inputs=x, targets=t)).state
+        states.append(built.state)
+
+    with_reset, without = states
+    for name, column in with_reset.units.items():
+        np.testing.assert_array_equal(column, without.units[name], err_msg=name)
+    for bucket, other in zip(with_reset.conns, without.conns, strict=True):
+        for name, column in bucket.items():
+            np.testing.assert_array_equal(column, other[name], err_msg=name)
+
+
+def test_a_block_of_units_on_two_levels_is_written_at_whichever_it_is_on() -> None:
+    net = network(TwoLevels())
+    built = Built(net)
+
+    def matrix(path: str, rows: int, cols: int, first_row: int, first_col: int) -> Any:
+        w = np.zeros((rows, cols), np.float32)
+        for run in built.layout.conn_runs[built.table.conn_paths.index((path,))]:
+            bucket = built.state.conns[run.bucket]
+            cut_ = slice(run.start, run.stop)
+            src = np.asarray(bucket["from_id"])[cut_] - first_col
+            dst = np.asarray(bucket["to_id"])[cut_] - first_row
+            w[dst, src] = np.asarray(bucket["weight"])[cut_]
+        return w
+
+    h0 = built.layout.unit_runs[built.table.unit_paths.index(("hidden",))][0]
+    z0 = built.layout.unit_runs[built.table.unit_paths.index(("z",))][0]
+    feed, out = matrix("feed", 2, 5, h0, 0), matrix("out", 2, 4, z0, h0)
+    built.step()
+
+    hidden = np.concatenate([feed @ np.asarray(X), np.zeros(2, np.float32)])
+    np.testing.assert_allclose(
+        built.units("hidden", column="activation"), hidden, rtol=1e-5
+    )
+    np.testing.assert_allclose(
+        built.units("z", column="activation"), out @ hidden, rtol=1e-5, atol=1e-6
+    )
+
+
+def test_a_dead_connection_adds_nothing_to_the_unit_it_pointed_at() -> None:
+    """A removed connection keeps its target; what it sends is the identity."""
+    net = network(three_layers(prune=px.policies.Prune(conn=Negative())))
+    built = Built(net).step()  # removes the middle layer's negative weights
+    built.step()  # a forward pass over what is left
+    run = built.layout.conn_runs[built.table.conn_paths.index(("middle", "weight"))][0]
+    bucket = built.state.conns[run.bucket]
+    assert np.asarray(bucket["dead"])[run.start : run.stop].any()
+    assert (built.conns("middle", "weight") >= 0).all()
+
+    # The middle's units are the sum over the connections that are left.
+    first = built.units("first", "units", column="activation")
+    first_start = built.layout.unit_runs[
+        built.table.unit_paths.index(("first", "units"))
+    ][0]
+    middle_start = built.layout.unit_runs[
+        built.table.unit_paths.index(("middle", "units"))
+    ][0]
+    weights = np.zeros((3, 4), np.float32)
+    live = ~np.asarray(bucket["dead"])[run.start : run.stop]
+    src = np.asarray(bucket["from_id"])[run.start : run.stop][live] - first_start
+    dst = np.asarray(bucket["to_id"])[run.start : run.stop][live] - middle_start
+    weights[dst, src] = np.asarray(bucket["weight"])[run.start : run.stop][live]
+    bias = built.conns("middle", "bias_weight")
+    np.testing.assert_allclose(
+        built.units("middle", "units", column="activation"),
+        weights @ first + bias,
+        rtol=1e-5,
+        atol=1e-6,
+    )

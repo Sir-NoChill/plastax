@@ -1,9 +1,9 @@
 """Initial values of weights and fields.
 
 Design document section 2.8. The topology sets a connection's weight through the layer's
-initializer. A connection policy set's `init` fills in the other fields and may be a
-function of the globals and the drawn weight. Values of connections created at run time
-by a growth policy are in test_connection_growth.py.
+initializer. A layer's `field_init` fills in the other fields and may be a function of
+the globals and the drawn weight. Values of connections created at run time by a growth
+policy are in test_connection_growth.py.
 """
 
 from __future__ import annotations
@@ -42,16 +42,13 @@ class Globals:
     hp: Params
 
 
-def conn_set(**more: Any) -> Any:
-    p = px.policies
-    return p.Conn(
-        forward=p.WeightedSum(),
-        backward=p.WeightedSumBackward(),
-        update=None,
-        prune=None,
-        add=None,
-        **more,
-    )
+# The connection sets had `init=`. With the sets removed, the sketches write it as
+# `field_init=` on the layer and mark that as a gap.
+FIELD_INIT = (
+    "A connection policy set's `init=` was removed with the sets. `field_init=` on the "
+    "layer is the placeholder `docs/design/sketches/imprinting_learner.py` uses; where "
+    "the initial values of a connection's other fields are written is to be decided."
+)
 
 
 def built(fc: Any, input_shape: tuple[int, ...] = (4,), **attrs: Any) -> support.Runner:
@@ -137,14 +134,16 @@ def test_default_initializer_scales_with_the_fan_in() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# A policy set's `init` fills in the other fields
+# A layer's `field_init` fills in the other fields
 # --------------------------------------------------------------------------- #
-def test_policy_set_init_gives_fields_fixed_values() -> None:
+@pytest.mark.open_question(FIELD_INIT)
+def test_field_init_gives_fields_fixed_values() -> None:
     fc = px.layers.Dense(
         3,
         bias=False,
         init=px.init.array(W),
-        conn_policy=conn_set(init={TAG: 7, LOG_STEP: -2.0}),
+        field_init={TAG: 7, LOG_STEP: -2.0},
+        **support.fixed(),
     )
     r = built(fc)
 
@@ -153,12 +152,13 @@ def test_policy_set_init_gives_fields_fixed_values() -> None:
     support.close(r.weights(fc), W)  # the weight still comes from the layer
 
 
-def test_policy_set_init_may_depend_on_the_drawn_weight() -> None:
+@pytest.mark.open_question(FIELD_INIT)
+def test_field_init_may_depend_on_the_drawn_weight() -> None:
     def init(g: px.Globals, w: Scalar) -> dict[Any, Scalar]:
         return {SIGN: jnp.sign(w)}
 
     fc = px.layers.Dense(
-        3, bias=False, init=px.init.array(W), conn_policy=conn_set(init=init)
+        3, bias=False, init=px.init.array(W), field_init=init, **support.fixed()
     )
     r = built(fc)
 
@@ -169,21 +169,23 @@ def test_policy_set_init_may_depend_on_the_drawn_weight() -> None:
     np.testing.assert_array_equal(signs, np.sign(weights))
 
 
-def test_policy_set_init_may_depend_on_a_hyperparameter() -> None:
+@pytest.mark.open_question(FIELD_INIT)
+def test_field_init_may_depend_on_a_hyperparameter() -> None:
     def init(g: Globals, w: Scalar) -> dict[Any, Scalar]:
         return {LOG_STEP: jnp.log(g.hp.alpha_init)}
 
     fc = px.layers.Dense(
-        3, bias=False, init=px.init.zeros(), conn_policy=conn_set(init=init)
+        3, bias=False, init=px.init.zeros(), field_init=init, **support.fixed()
     )
     r = built(fc, globals=Globals(hp=Params(alpha_init=0.05)))
 
     support.close(r.conn_field(fc, LOG_STEP), np.full(12, np.log(0.05), f32))
 
 
+@pytest.mark.open_question(FIELD_INIT)
 def test_field_without_an_init_starts_at_its_default() -> None:
     fc = px.layers.Dense(
-        3, bias=False, init=px.init.array(W), conn_policy=conn_set(init={TAG: 7})
+        3, bias=False, init=px.init.array(W), field_init={TAG: 7}, **support.fixed()
     )
     r = built(fc)
 
@@ -191,20 +193,20 @@ def test_field_without_an_init_starts_at_its_default() -> None:
 
 
 @pytest.mark.open_question(
-    "The design gives connection policy sets an `init`. The sketches' feature units "
-    "need "
-    "initial unit fields too (a threshold per unit); `px.policies.Unit(init=...)` is a "
-    "guess at the same form for units."
+    "The sketches' feature units need initial unit fields (a threshold per unit). "
+    "This was `px.policies.Unit(init=...)`, a guess, and the sets are removed. "
+    "`unit_field_init=` on the layer is a new guess, by analogy with `field_init=`; "
+    "where a unit's initial field values are written is to be decided."
 )
-def test_unit_policy_set_init_gives_unit_fields_fixed_values() -> None:
+def test_unit_field_init_gives_unit_fields_fixed_values() -> None:
     out = px.UnitsRef("out")
     p = px.policies
-    unit = p.Unit(
-        forward=p.SumThenActivate(),
-        backward=p.PassThroughBackward(),
-        init={BIAS_TOWARD: 0.75},
+    fc = px.layers.Dense(
+        3,
+        bias=False,
+        backward=p.Backward(unit=p.PassThroughBackward()),
+        unit_field_init={BIAS_TOWARD: 0.75},
     )
-    fc = px.layers.Dense(3, bias=False, unit_policy=unit)
     model = support.topology(lambda m, x: m.fc(x).bind(out), fc=fc)
     r = support.Runner(support.network(model, input_shape=(4,)))
 

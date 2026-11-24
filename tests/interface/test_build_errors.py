@@ -48,7 +48,7 @@ def single(**layer_args: Any) -> Any:
 # Policies used to provoke the errors
 # --------------------------------------------------------------------------- #
 @px.policy
-class PairForward(px.ForwardConnPolicy[Pair, px.Globals]):
+class PairForward(px.policies.ForwardConnPolicy[Pair, px.Globals]):
     """A connection that hands its unit a pair."""
 
     def map(
@@ -65,13 +65,13 @@ class PairForward(px.ForwardConnPolicy[Pair, px.Globals]):
 
 
 @px.policy
-class Always(px.PruneUnitPolicy[px.Globals]):
+class Always(px.policies.PruneUnitPolicy[px.Globals]):
     def predicate(self, u: px.UnitView, i: px.UnitIdx, g: px.Globals) -> Flag:
         return u[px.ACTIVATION, i] == u[px.ACTIVATION, i]
 
 
 @px.policy
-class BranchesOnAValue(px.ForwardUnitPolicy[Scalar, px.Globals]):
+class BranchesOnAValue(px.policies.ForwardUnitPolicy[Scalar, px.Globals]):
     """Uses a Python `if` on a run-time value, which cannot be compiled."""
 
     combine = px.monoid.sum_
@@ -83,9 +83,7 @@ class BranchesOnAValue(px.ForwardUnitPolicy[Scalar, px.Globals]):
 
 
 @px.policy
-class SpawnAlways(px.AddUnitPolicy[px.Globals]):
-    child: px.policies.Unit
-
+class SpawnAlways(px.policies.AddUnitPolicy[px.Globals]):
     def spawn(self, u: px.UnitView, parent: px.UnitIdx, g: px.Globals) -> Flag:
         return u[px.ACTIVATION, parent] == u[px.ACTIVATION, parent]
 
@@ -96,11 +94,13 @@ class SpawnAlways(px.AddUnitPolicy[px.Globals]):
 
 
 @px.policy
-class ConnectEverything(px.ScoreAddConnPolicy[px.Globals]):
+class ConnectEverything(px.policies.ScoreAddConnPolicy[px.Globals]):
     candidates = px.Candidates.EXHAUSTIVE
     selection = px.Selection.ALL
-    creates: px.policies.Conn
-    into: px.policies.Unit
+    # Removed with the policy sets. Kept, untyped, for the one test that is about them
+    # (`test_growth_rule_whose_connections_do_not_fit_what_it_connects_into`).
+    creates: Any = None
+    into: Any = None
 
     def score(
         self, u: px.UnitView, src: px.UnitIdx, dst: px.UnitIdx, g: px.Globals
@@ -113,14 +113,12 @@ class ConnectEverything(px.ScoreAddConnPolicy[px.Globals]):
         return px.ConnWrite.of((px.WEIGHT, 0.0))
 
 
-def pair_connections() -> Any:
-    return px.policies.Conn(
-        forward=PairForward(),
-        backward=px.policies.WeightedSumBackward(),
-        update=None,
-        prune=None,
-        add=None,
-    )
+def pair_connections() -> dict[str, Any]:
+    """Layer keywords: fixed connections that hand their unit a pair."""
+    return {
+        "forward": px.policies.Forward(conn=PairForward()),
+        **support.fixed(),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -167,6 +165,11 @@ def test_initializer_array_of_the_wrong_shape() -> None:
 # --------------------------------------------------------------------------- #
 # Policy defaults
 # --------------------------------------------------------------------------- #
+@pytest.mark.open_question(
+    "`conn_policy` was removed: a network no longer has one connection default that "
+    "can be None. Which missing phase half a network is refused for, and what the "
+    "message names, is to be decided; the body is left in the removed spelling."
+)
 def test_none_connection_default_with_a_layer_that_names_no_set() -> None:
     with pytest.raises(px.BuildError, match="conn_policy"):
         build(single(), conn_policy=None)
@@ -177,6 +180,11 @@ def test_none_loss_with_an_output_handle_that_has_no_loss() -> None:
         build(single(), loss=None)
 
 
+@pytest.mark.open_question(
+    "`unit_policy` was removed: a network no longer has one unit default that can be "
+    "None. Which missing phase half a network is refused for, and what the message "
+    "names, is to be decided; the body is left in the removed spelling."
+)
 def test_none_unit_default_with_a_handle_that_names_no_set() -> None:
     with pytest.raises(px.BuildError, match="unit_policy"):
         build(single(), unit_policy=None)
@@ -211,11 +219,11 @@ def test_argument_with_no_declared_input() -> None:
         build(TakesFrameAndExtra(), inputs={FRAME: (4,)})
 
 
-def reads_ref() -> Any:
-    """A connection set whose forward policy holds REF."""
+def reads_ref() -> dict[str, Any]:
+    """Layer keywords: fixed connections whose forward policy holds REF."""
 
     @px.policy
-    class ReadsRef(px.ForwardConnPolicy[Scalar, px.Globals]):
+    class ReadsRef(px.policies.ForwardConnPolicy[Scalar, px.Globals]):
         ref: px.UnitRef
 
         def map(
@@ -229,18 +237,15 @@ def reads_ref() -> Any:
         ) -> Scalar:
             return u[px.ACTIVATION, src] * u[px.ACTIVATION, self.ref]
 
-    return px.policies.Conn(
-        forward=ReadsRef(ref=REF),
-        backward=px.policies.WeightedSumBackward(),
-        update=None,
-        prune=None,
-        add=None,
-    )
+    return {
+        "forward": px.policies.Forward(conn=ReadsRef(ref=REF)),
+        **support.fixed(),
+    }
 
 
 def test_reference_that_is_never_bound() -> None:
     with pytest.raises(px.BuildError, match="ref"):
-        build(single(conn_policy=reads_ref()))
+        build(single(**reads_ref()))
 
 
 def test_reference_bound_twice() -> None:
@@ -253,7 +258,7 @@ def test_reference_bound_twice() -> None:
         call,
         one=px.layers.Dense(1, bias=False),
         other=px.layers.Dense(1, bias=False),
-        fc=px.layers.Dense(3, bias=False, conn_policy=reads_ref()),
+        fc=px.layers.Dense(3, bias=False, **reads_ref()),
     )
 
     with pytest.raises(px.BuildError, match="ref"):
@@ -268,27 +273,29 @@ def test_reference_bound_to_more_than_one_unit() -> None:
     model = support.topology(
         call,
         many=px.layers.Dense(2, bias=False),
-        fc=px.layers.Dense(3, bias=False, conn_policy=reads_ref()),
+        fc=px.layers.Dense(3, bias=False, **reads_ref()),
     )
 
     with pytest.raises(px.BuildError, match="ref"):
         build(model)
 
 
-def test_referenced_unit_that_its_policy_set_can_prune() -> None:
+def test_referenced_unit_that_its_policies_can_prune() -> None:
     p = px.policies
-    prunable = p.Unit(
-        forward=p.SumThenActivate(), backward=p.PassThroughBackward(), prune=Always()
-    )
+    prunable = {
+        "forward": p.SumThenActivate(),
+        "backward": p.PassThroughBackward(),
+        "prune": Always(),
+    }
 
     def call(m: Any, x: Any) -> Any:
-        m.one(x).with_policy(prunable).bind(REF)
+        m.one(x).with_policies(**prunable).bind(REF)
         return m.fc(x)
 
     model = support.topology(
         call,
         one=px.layers.Dense(1, bias=False),
-        fc=px.layers.Dense(3, bias=False, conn_policy=reads_ref()),
+        fc=px.layers.Dense(3, bias=False, **reads_ref()),
     )
 
     with pytest.raises(px.BuildError, match="prune"):
@@ -301,9 +308,17 @@ def test_referenced_unit_that_its_policy_set_can_prune() -> None:
 def test_connection_attached_to_a_unit_with_a_different_accumulator() -> None:
     """Pair-producing connections into summing units, which expect a scalar."""
     with pytest.raises(px.BuildError, match="accumulator"):
-        build(single(conn_policy=pair_connections()))
+        build(single(**pair_connections()))
 
 
+@pytest.mark.open_question(
+    "`creates=`, `into=`, `px.policies.summing`, `unit_policy` and `add_conn` were "
+    "removed: a growth rule no longer names what it creates or connects into, and by "
+    "the layer-policies plan a network-level proposal into a unit that cannot reduce "
+    "the network's connection is refused at run time. Whether any growth rule can "
+    "still be refused when the network is built is to be decided; the body is left "
+    "in the removed spelling."
+)
 def test_growth_rule_whose_connections_do_not_fit_what_it_connects_into() -> None:
     plain = px.policies.summing()
     growth = ConnectEverything(creates=pair_connections(), into=plain)
@@ -321,7 +336,7 @@ def test_growth_rule_whose_connections_do_not_fit_what_it_connects_into() -> Non
 # Losses
 # --------------------------------------------------------------------------- #
 def test_loss_axis_that_the_outputs_do_not_have() -> None:
-    loss = px.SoftmaxCrossEntropyLossPolicy(seed=px.policies.SEED, axis=2)
+    loss = px.policies.SoftmaxCrossEntropyLossPolicy(seed=px.policies.SEED, axis=2)
 
     with pytest.raises(px.BuildError, match="axis"):
         build(single(), loss=loss)
@@ -331,13 +346,12 @@ def test_loss_axis_that_the_outputs_do_not_have() -> None:
 # Dense layers
 # --------------------------------------------------------------------------- #
 def test_adding_units_with_no_room_to_add_them() -> None:
-    child = px.policies.summing()
     config = px.Config(
         propagation=px.Propagation.TOPOLOGICAL, unit_capacity=4 + 3, seed=0
     )
 
     with pytest.raises(px.BuildError, match="capacity"):
-        build(single(), add_unit=SpawnAlways(child=child), config=config)
+        build(single(), grow=px.policies.Grow(unit=SpawnAlways()), config=config)
 
 
 @pytest.mark.open_question(
@@ -346,7 +360,6 @@ def test_adding_units_with_no_room_to_add_them() -> None:
     "block, depends on how a created unit joins a layer (deferred)."
 )
 def test_adding_units_to_a_layer_hinted_dense() -> None:
-    child = px.policies.summing()
     config = px.Config(
         format=px.Format.DENSE,
         propagation=px.Propagation.TOPOLOGICAL,
@@ -355,7 +368,7 @@ def test_adding_units_to_a_layer_hinted_dense() -> None:
     )
 
     with pytest.raises(px.BuildError, match="DENSE"):
-        build(single(), add_unit=SpawnAlways(child=child), config=config)
+        build(single(), grow=px.policies.Grow(unit=SpawnAlways()), config=config)
 
 
 @pytest.mark.open_question(
@@ -374,12 +387,14 @@ def test_hint_the_layer_cannot_honour() -> None:
 # Policies and fields
 # --------------------------------------------------------------------------- #
 def test_policy_that_cannot_be_compiled_is_named() -> None:
-    unit = px.policies.Unit(
-        forward=BranchesOnAValue(), backward=px.policies.PassThroughBackward()
+    p = px.policies
+    fc = single(
+        forward=p.Forward(unit=BranchesOnAValue()),
+        backward=p.Backward(unit=p.PassThroughBackward()),
     )
 
     with pytest.raises(px.BuildError, match="BranchesOnAValue"):
-        build(single(unit_policy=unit))
+        build(fc)
 
 
 def test_two_fields_with_one_name_and_different_types() -> None:
@@ -387,34 +402,25 @@ def test_two_fields_with_one_name_and_different_types() -> None:
     as_int = px.UnitField[np.int32]("clash", default=0)
 
     @px.policy
-    class WritesBoth(px.UpdateUnitPolicy[px.Globals]):
+    class WritesBoth(px.policies.UpdateUnitPolicy[px.Globals]):
         def update(self, u: px.UnitView, i: px.UnitIdx, g: px.Globals) -> Any:
             return px.UnitWrite.of((as_float, 1.0), (as_int, 1))
 
     p = px.policies
-    unit = p.Unit(
-        forward=p.SumThenActivate(),
-        backward=p.PassThroughBackward(),
-        update=WritesBoth(),
+    fc = single(
+        backward=p.Backward(unit=p.PassThroughBackward()),
+        update=p.Update(unit=WritesBoth()),
     )
 
     with pytest.raises(px.BuildError, match="clash"):
-        build(single(unit_policy=unit))
+        build(fc)
 
 
 @pytest.mark.open_question(
-    "The design says a policy set never sets the weight. Whether `init` naming "
-    "`px.WEIGHT` is an error is not stated; assumed that it is."
+    "The design said a policy set's `init` never sets the weight. The sets are "
+    "removed; `field_init=` on the layer is the sketches' placeholder for it. Naming "
+    "`px.WEIGHT` there is assumed to be an error; that is not stated."
 )
-def test_policy_set_init_that_sets_the_weight() -> None:
-    conn = px.policies.Conn(
-        forward=px.policies.WeightedSum(),
-        backward=px.policies.WeightedSumBackward(),
-        update=None,
-        prune=None,
-        add=None,
-        init={px.WEIGHT: 1.0},
-    )
-
+def test_field_init_that_sets_the_weight() -> None:
     with pytest.raises(px.BuildError, match="weight"):
-        build(single(conn_policy=conn))
+        build(single(field_init={px.WEIGHT: 1.0}, **support.fixed()))

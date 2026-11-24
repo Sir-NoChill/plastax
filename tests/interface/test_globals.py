@@ -46,7 +46,7 @@ class Counting:
 
 
 @px.policy
-class Scaled(px.ForwardUnitPolicy[Scalar, Globals]):
+class Scaled(px.policies.ForwardUnitPolicy[Scalar, Globals]):
     """Outputs hp.scale * factor * sum; `factor` is a static attribute."""
 
     combine = px.monoid.sum_
@@ -61,13 +61,13 @@ class Scaled(px.ForwardUnitPolicy[Scalar, Globals]):
 
 
 @px.policy
-class CountResets(px.ResetGlobalPolicy[Counting]):
+class CountResets(px.policies.ResetGlobalPolicy[Counting]):
     def reset(self, g: Counting) -> Counting:
         return dataclasses.replace(g, resets=g.resets + 1)
 
 
 @px.policy
-class ReadsResets(px.ForwardUnitPolicy[Scalar, Counting]):
+class ReadsResets(px.policies.ForwardUnitPolicy[Scalar, Counting]):
     combine = px.monoid.sum_
 
     def apply(self, u: px.UnitView, i: px.UnitIdx, g: Counting, acc: Scalar) -> Any:
@@ -76,9 +76,12 @@ class ReadsResets(px.ForwardUnitPolicy[Scalar, Counting]):
 
 def scaled_network(policy: Any, **attrs: Any) -> tuple[Any, Any]:
     out = px.UnitsRef("out")
-    unit = px.policies.Unit(forward=policy, backward=px.policies.PassThroughBackward())
+    passes = px.policies.PassThroughBackward()
     fc = px.layers.Dense(3, bias=False, init=px.init.array(W))
-    model = support.topology(lambda m, x: m.fc(x).with_policy(unit).bind(out), fc=fc)
+    model = support.topology(
+        lambda m, x: m.fc(x).with_policies(forward=policy, backward=passes).bind(out),
+        fc=fc,
+    )
     return support.network(model, input_shape=(4,), **attrs), out
 
 

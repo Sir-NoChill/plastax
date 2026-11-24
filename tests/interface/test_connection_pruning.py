@@ -34,30 +34,25 @@ KEPT2 = np.where(W2 >= 0, W2, 0.0)
 
 
 @px.policy
-class NegativeWeight(px.PruneConnPolicy[px.Globals]):
+class NegativeWeight(px.policies.PruneConnPolicy[px.Globals]):
     def predicate(
         self, u: px.UnitView, c: px.ConnView, cid: px.ConnIdx, g: px.Globals
     ) -> Flag:
         return c[px.WEIGHT, cid] < 0.0
 
 
-def pruning(update: Any = None) -> Any:
-    p = px.policies
-    return p.Conn(
-        forward=p.WeightedSum(),
-        backward=p.WeightedSumBackward(),
-        update=update,
-        prune=NegativeWeight(),
-        add=None,
-    )
+def pruning(optimizer: Any = None) -> dict[str, Any]:
+    """Network attributes: negative weights are pruned; trained only by `optimizer`."""
+    return {
+        "optimizer": optimizer,
+        "prune": px.policies.Prune(conn=NegativeWeight()),
+    }
 
 
-def one_layer(policy: Any, **layer_args: Any) -> tuple[support.Runner, Any]:
+def one_layer(attrs: dict[str, Any], **layer_args: Any) -> tuple[support.Runner, Any]:
     fc = px.layers.Dense(3, bias=False, init=px.init.array(W1), **layer_args)
     model = support.topology(lambda m, x: m.fc(x), fc=fc)
-    return support.Runner(
-        support.network(model, input_shape=(4,), conn_policy=policy)
-    ), fc
+    return support.Runner(support.network(model, input_shape=(4,), **attrs)), fc
 
 
 def test_predicate_removes_exactly_the_connections_it_selects() -> None:
@@ -86,7 +81,7 @@ def test_unit_that_loses_every_input_outputs_zero() -> None:
     all_negative = -np.abs(W1) - 0.1
     fc = px.layers.Dense(3, bias=False, init=px.init.array(all_negative))
     model = support.topology(lambda m, x: m.fc(x), fc=fc)
-    r = support.Runner(support.network(model, input_shape=(4,), conn_policy=pruning()))
+    r = support.Runner(support.network(model, input_shape=(4,), **pruning()))
     r.step(X, np.zeros(3, f32))
 
     assert r.pairs(fc) == []
@@ -101,7 +96,7 @@ def test_pruning_runs_after_the_update_of_its_step() -> None:
     net = support.network(
         model,
         input_shape=(4,),
-        conn_policy=pruning(update=px.optim.sgd(lr=LR, grad=px.policies.GRAD)),
+        **pruning(optimizer=px.optim.sgd(lr=LR, grad=px.policies.GRAD)),
     )
     r = support.Runner(net)
     target = np.array([5.0, -5.0, 0.0], f32)
@@ -118,11 +113,15 @@ def test_no_gradient_passes_through_a_pruned_connection() -> None:
     the gradient of the network without them.
     """
     fc1 = px.layers.Dense(3, bias=False, init=px.init.array(W1))
-    fc2 = px.layers.Dense(2, bias=False, init=px.init.array(W2), conn_policy=pruning())
-    model = support.topology(lambda m, x: m.fc2(m.fc1(x)), fc1=fc1, fc2=fc2)
-    r = support.Runner(
-        support.network(model, input_shape=(4,), conn_policy=support.learned(LR))
+    fc2 = px.layers.Dense(
+        2,
+        bias=False,
+        init=px.init.array(W2),
+        update=None,
+        prune=px.policies.Prune(conn=NegativeWeight()),
     )
+    model = support.topology(lambda m, x: m.fc2(m.fc1(x)), fc1=fc1, fc2=fc2)
+    r = support.Runner(support.network(model, input_shape=(4,), **support.learned(LR)))
     r.step(X, T)
     r.step(X, T)
 
@@ -135,14 +134,12 @@ def test_no_gradient_passes_through_a_pruned_connection() -> None:
     support.close(r.weights(fc2), KEPT2)
 
 
-def test_set_with_no_prune_policy_is_never_pruned() -> None:
-    """The network default prunes; this layer's set says `prune=None`."""
+def test_layer_with_no_prune_policy_is_never_pruned() -> None:
+    """The network default prunes; this layer says `prune=None`."""
     fc1 = px.layers.Dense(3, bias=False, init=px.init.array(W1))
-    fc2 = px.layers.Dense(
-        2, bias=False, init=px.init.array(W2), conn_policy=support.fixed()
-    )
+    fc2 = px.layers.Dense(2, bias=False, init=px.init.array(W2), **support.fixed())
     model = support.topology(lambda m, x: m.fc2(m.fc1(x)), fc1=fc1, fc2=fc2)
-    r = support.Runner(support.network(model, input_shape=(4,), conn_policy=pruning()))
+    r = support.Runner(support.network(model, input_shape=(4,), **pruning()))
     r.step(X, T)
 
     support.close(r.weights(fc1), KEPT1)

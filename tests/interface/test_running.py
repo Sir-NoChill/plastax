@@ -25,7 +25,7 @@ W2 = np.array([[0.5, -1.0, 2.0], [1.5, 0.25, -0.75]], f32)
 
 
 @px.policy
-class CountsForwardPasses(px.ForwardUnitPolicy[Scalar, px.Globals]):
+class CountsForwardPasses(px.policies.ForwardUnitPolicy[Scalar, px.Globals]):
     """A unit whose state advances on every forward pass."""
 
     combine = px.monoid.sum_
@@ -49,10 +49,8 @@ def two_layers(
     def call(m: Any, x: Any) -> Any:
         h = m.fc1(x)
         if counter is not None:
-            h = h.with_policy(
-                px.policies.Unit(
-                    forward=counter, backward=px.policies.PassThroughBackward()
-                )
+            h = h.with_policies(
+                forward=counter, backward=px.policies.PassThroughBackward()
             )
         return m.fc2(h.bind(hidden))
 

@@ -46,13 +46,13 @@ W_READOUT = np.array([[0.5, -1.0, 2.0]], f32)
 
 
 @px.policy
-class RememberPrediction(px.UpdateUnitPolicy[px.Globals]):
+class RememberPrediction(px.policies.UpdateUnitPolicy[px.Globals]):
     def update(self, u: px.UnitView, i: px.UnitIdx, g: px.Globals) -> Any:
         return px.UnitWrite.of((V_OLD, u[px.ACTIVATION, i]))
 
 
 @px.policy
-class TDErrorLoss(px.LossPolicy[px.Globals]):
+class TDErrorLoss(px.policies.LossPolicy[px.Globals]):
     """delta = r + gamma_t * v - v_old, written to the readout."""
 
     gamma: px.UnitRef
@@ -76,19 +76,18 @@ class Predictor(px.layers.Module):
 
     def __call__(self, frame: Any, gamma: Any) -> Any:
         p = px.policies
-        readout = p.Unit(
+        return self.readout(frame).with_policies(
             forward=p.SumThenActivate(),
             backward=p.PassThroughBackward(),
             update=RememberPrediction(),
         )
-        return self.readout(frame).with_policy(readout)
 
 
 def predictor() -> support.Runner:
     net = support.network(
         Predictor(),
         inputs={FRAME: (3,), GAMMA: ()},
-        conn_policy=support.fixed(),
+        optimizer=None,
         loss=TDErrorLoss(gamma=GAMMA, seed=DELTA),
     )
     return support.Runner(net)
@@ -121,7 +120,7 @@ def test_td_error_is_written_to_the_readout() -> None:
     net = support.network(
         Bound(),
         inputs={FRAME: (3,), GAMMA: ()},
-        conn_policy=support.fixed(),
+        optimizer=None,
         loss=TDErrorLoss(gamma=GAMMA, seed=DELTA),
     )
     r = support.Runner(net)
@@ -139,12 +138,14 @@ def test_td_error_is_written_to_the_readout() -> None:
 UNIT_INIT = pytest.mark.open_question(
     "A feature's threshold and pulse are fields of the unit. In the sketch a spawning "
     "policy writes them; here the topology makes the unit, which needs initial unit "
-    "field values. `px.policies.Unit(init=...)` is a guess at that form."
+    "field values. That was `px.policies.Unit(init=...)`, a guess, and the sets are "
+    "removed; `unit_field_init=` on the layer is a new guess. Where a unit's initial "
+    "field values are written is to be decided."
 )
 
 
 @px.policy
-class ImprintForward(px.ForwardConnPolicy[Pair, px.Globals]):
+class ImprintForward(px.policies.ForwardConnPolicy[Pair, px.Globals]):
     """Contributes (its source's activation, 1)."""
 
     def map(
@@ -161,7 +162,7 @@ class ImprintForward(px.ForwardConnPolicy[Pair, px.Globals]):
 
 
 @px.policy
-class FeatureForward(px.ForwardUnitPolicy[Pair, px.Globals]):
+class FeatureForward(px.policies.ForwardUnitPolicy[Pair, px.Globals]):
     """pattern: fires when at least `thresh` of its inputs are active.
     memory: a shift register; bit 0 is 'active now', an active input reloads the pulse.
     """
@@ -195,25 +196,17 @@ def feature_network(
     """
     forward = FeatureForward()
     p = px.policies
-    feature = p.Unit(
-        forward=forward,
-        backward=p.PassThroughBackward(),
-        init={getattr(forward, name): value for name, value in unit_fields.items()},
-    )
-    imprint = p.Conn(
-        forward=ImprintForward(),
-        backward=p.WeightedSumBackward(),
-        update=None,
-        prune=None,
-        add=None,
-    )
     layer_args = {} if wiring is None else {"connectivity": wiring}
     fc = px.layers.Dense(
         1,
         bias=False,
         init=px.init.constant(1.0),
-        conn_policy=imprint,
-        unit_policy=feature,
+        forward=p.Forward(conn=ImprintForward(), unit=forward),
+        backward=p.Backward(unit=p.PassThroughBackward()),
+        unit_field_init={
+            getattr(forward, name): value for name, value in unit_fields.items()
+        },
+        **support.fixed(),
         **layer_args,
     )
     model = support.topology(lambda m, x: m.fc(x), fc=fc)
@@ -288,34 +281,24 @@ def test_one_policy_serves_both_kinds_side_by_side() -> None:
     """Two feature units read the same input; `is_mem` alone tells them apart."""
     forward = FeatureForward()
     p = px.policies
-    imprint = p.Conn(
-        forward=ImprintForward(),
-        backward=p.WeightedSumBackward(),
-        update=None,
-        prune=None,
-        add=None,
-    )
 
-    def feature(**fields: Any) -> Any:
-        return p.Unit(
-            forward=forward,
-            backward=p.PassThroughBackward(),
-            init={getattr(forward, name): value for name, value in fields.items()},
-        )
-
-    def layer(unit: Any) -> Any:
+    def layer(**fields: Any) -> Any:
         return px.layers.Dense(
             1,
             bias=False,
             init=px.init.constant(1.0),
-            conn_policy=imprint,
-            unit_policy=unit,
+            forward=p.Forward(conn=ImprintForward(), unit=forward),
+            backward=p.Backward(unit=p.PassThroughBackward()),
+            unit_field_init={
+                getattr(forward, name): value for name, value in fields.items()
+            },
+            **support.fixed(),
         )
 
     model = support.topology(
         lambda m, x: (m.pattern(x), m.memory(x)),
-        pattern=layer(feature(is_mem=False, thresh=1.0)),
-        memory=layer(feature(is_mem=True, pulse_pattern=np.uint32(0b1))),
+        pattern=layer(is_mem=False, thresh=1.0),
+        memory=layer(is_mem=True, pulse_pattern=np.uint32(0b1)),
     )
     r = support.Runner(support.network(model, input_shape=(1,)))
 

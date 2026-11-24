@@ -43,7 +43,7 @@ def trained(call: Any, x: np.ndarray, **layers: Any) -> support.Runner:
     net = support.network(
         support.topology(call, **layers),
         input_shape=x.shape,
-        conn_policy=support.learned(LR),
+        **support.learned(LR),
     )
     r = support.Runner(net)
     r.step(x, T)
@@ -161,8 +161,8 @@ def test_softmax_cross_entropy_takes_the_gradient_step() -> None:
     net = support.network(
         support.topology(lambda m, x: m.fc(x), fc=fc),
         input_shape=(4,),
-        conn_policy=support.learned(LR),
-        loss=px.SoftmaxCrossEntropyLossPolicy(seed=px.policies.SEED),
+        **support.learned(LR),
+        loss=px.policies.SoftmaxCrossEntropyLossPolicy(seed=px.policies.SEED),
     )
     r = support.Runner(net)
     result = r.step(X, target)

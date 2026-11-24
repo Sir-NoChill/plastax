@@ -59,38 +59,43 @@ def topology(call: Callable[..., Any], **layers: Any) -> Any:
     return Topology()
 
 
-def learned(lr: float = 0.1) -> Any:
-    """Weighted-sum connections trained by plain SGD."""
+def learned(lr: float = 0.1) -> dict[str, Any]:
+    """Network attributes: weighted sums into summing units, trained by plain SGD.
+
+    To be splatted into `network`: `support.network(model, **support.learned(LR))`.
+    Each call makes its own summing half, whose field `pre` its backward half reads.
+    """
     p = px.policies
-    return p.Conn(
-        forward=p.WeightedSum(),
-        backward=p.WeightedSumBackward(),
-        update=px.optim.sgd(lr=lr, grad=p.GRAD),
-    )
+    summed = p.SumThenActivate()
+    return {
+        "forward": p.Forward(conn=p.WeightedSum(), unit=summed),
+        "backward": p.Backward(
+            conn=p.WeightedSumBackward(), unit=p.ActivationBackward(pre=summed.pre)
+        ),
+        "optimizer": px.optim.sgd(lr=lr, grad=p.GRAD),
+    }
 
 
-def fixed() -> Any:
-    """Weighted-sum connections that nothing updates, prunes or grows."""
-    p = px.policies
-    return p.Conn(
-        forward=p.WeightedSum(),
-        backward=p.WeightedSumBackward(),
-        update=None,
-        prune=None,
-        add=None,
-    )
+def fixed() -> dict[str, Any]:
+    """Layer keywords: connections and units that nothing updates, prunes or grows.
+
+    To be splatted into a layer: `px.layers.Dense(2, **support.fixed())`. The forward
+    and backward policies are not named, so they are the network's. A network in
+    which nothing is trained is `support.network(model, optimizer=None)`.
+    """
+    return {"update": None, "prune": None, "grow": None}
 
 
 def network(model: Any, **attrs: Any) -> Any:
     """A `px.Network` over `model`.
 
-    Defaults: SGD-trained weighted sums, summing units, squared error, seed 0. Any of
-    them can be replaced through `attrs`, which become attributes of the network class.
+    Defaults: `forward`, `backward` and `optimizer` from `learned()` (SGD-trained
+    weighted sums into summing units), squared error, seed 0. Any of them can be
+    replaced through `attrs`, which become attributes of the network class.
     """
     defaults: dict[str, Any] = {
-        "conn_policy": learned(),
-        "unit_policy": px.policies.summing,
-        "loss": px.SquaredErrorLossPolicy(seed=px.policies.SEED),
+        **learned(),
+        "loss": px.policies.SquaredErrorLossPolicy(seed=px.policies.SEED),
         "config": px.Config(propagation=px.Propagation.TOPOLOGICAL, seed=0),
     }
     return type("TestNetwork", (px.Network,), {"topology": model, **defaults, **attrs})

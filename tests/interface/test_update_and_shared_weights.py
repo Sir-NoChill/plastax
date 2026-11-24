@@ -30,7 +30,7 @@ X = np.stack([X1, 2 * X1, -0.5 * X1])  # (POSITIONS, D_IN)
 
 
 @px.policy
-class Accumulate(px.UpdateConnPolicy[Scalar, px.Globals]):
+class Accumulate(px.policies.UpdateConnPolicy[Scalar, px.Globals]):
     """w <- w + combine(source activations of the weight's uses)."""
 
     combine = px.monoid.sum_
@@ -82,7 +82,7 @@ class CountUses(Accumulate):
 
 
 @px.policy
-class FromLoudSource(px.PruneConnPolicy[px.Globals]):
+class FromLoudSource(px.policies.PruneConnPolicy[px.Globals]):
     """True for a connection whose source's activation is above 100."""
 
     def predicate(
@@ -91,18 +91,22 @@ class FromLoudSource(px.PruneConnPolicy[px.Globals]):
         return u[px.ACTIVATION, c[px.FROM_ID, cid]] > 100.0
 
 
-def conn_set(update: Any, **more: Any) -> Any:
-    p = px.policies
-    return p.Conn(
-        forward=p.WeightedSum(), backward=p.WeightedSumBackward(), update=update, **more
-    )
+def updated_by(update: Any, **more: Any) -> dict[str, Any]:
+    """Network attributes: `update` as the one connection update, and `more`."""
+    return {
+        "optimizer": None,
+        "update": None if update is None else px.policies.Update(conn=update),
+        **more,
+    }
 
 
-def one_layer(policy: Any, *, shared: bool, x: np.ndarray) -> tuple[Any, Any, Any]:
+def one_layer(
+    attrs: dict[str, Any], *, shared: bool, x: np.ndarray
+) -> tuple[Any, Any, Any]:
     """Build x -> fc, run one step. Returns (runner, layer, result)."""
     fc = px.layers.Dense(D_OUT, shared=shared, bias=False, init=px.init.array(W))
     model = support.topology(lambda m, x: m.fc(x), fc=fc)
-    r = support.Runner(support.network(model, input_shape=x.shape, conn_policy=policy))
+    r = support.Runner(support.network(model, input_shape=x.shape, **attrs))
     result = r.step(x, np.zeros(x.shape[:-1] + (D_OUT,), f32))
     return r, fc, result
 
@@ -117,13 +121,13 @@ def per_position(r: support.Runner, fc: Any) -> np.ndarray:
 # The three parts of an update
 # --------------------------------------------------------------------------- #
 def test_private_weight_is_the_case_of_one_use() -> None:
-    r, fc, _ = one_layer(conn_set(Accumulate()), shared=False, x=X1)
+    r, fc, _ = one_layer(updated_by(Accumulate()), shared=False, x=X1)
 
     support.close(r.weights(fc), W + X1[None, :])
 
 
 def test_shared_weight_receives_the_sum_over_its_uses() -> None:
-    r, fc, _ = one_layer(conn_set(Accumulate()), shared=True, x=X)
+    r, fc, _ = one_layer(updated_by(Accumulate()), shared=True, x=X)
 
     expected = W + X.sum(axis=0)[None, :]
     for position in per_position(r, fc):
@@ -131,7 +135,7 @@ def test_shared_weight_receives_the_sum_over_its_uses() -> None:
 
 
 def test_combine_can_be_another_monoid() -> None:
-    r, fc, _ = one_layer(conn_set(AccumulateMax()), shared=True, x=X)
+    r, fc, _ = one_layer(updated_by(AccumulateMax()), shared=True, x=X)
 
     expected = W + X.max(axis=0)[None, :]
     for position in per_position(r, fc):
@@ -140,7 +144,7 @@ def test_combine_can_be_another_monoid() -> None:
 
 def test_step_may_write_several_fields() -> None:
     update = Accumulate()
-    r, fc, _ = one_layer(conn_set(update), shared=False, x=X1)
+    r, fc, _ = one_layer(updated_by(update), shared=False, x=X1)
 
     np.testing.assert_array_equal(r.conn_field(fc, update.steps), 1)
     totals = r.conn_field(fc, update.last_total)
@@ -161,7 +165,7 @@ def test_every_use_reads_the_same_weight() -> None:
 
 def test_step_runs_once_per_weight_not_once_per_use() -> None:
     update = CountUses()
-    r, fc, _ = one_layer(conn_set(update), shared=True, x=X)
+    r, fc, _ = one_layer(updated_by(update), shared=True, x=X)
 
     for position in per_position(r, fc):
         support.close(position, W + POSITIONS)
@@ -171,7 +175,7 @@ def test_step_runs_once_per_weight_not_once_per_use() -> None:
 def test_fields_of_an_update_policy_belong_to_the_weight() -> None:
     """Read through any use, the update's fields are the weight's one value."""
     update = CountUses()
-    r, fc, _ = one_layer(conn_set(update), shared=True, x=X)
+    r, fc, _ = one_layer(updated_by(update), shared=True, x=X)
     r.step(X, np.zeros((POSITIONS, D_OUT), f32))
 
     np.testing.assert_array_equal(r.conn_field(fc, update.steps), 2)
@@ -190,14 +194,10 @@ def test_optimizer_state_on_a_shared_weight_matches_one_weight_seeing_every_use(
 
     lr, steps = 0.05, 3
     target = np.ones((POSITIONS, D_OUT), f32)
-    adam = px.policies.Conn(
-        forward=px.policies.WeightedSum(),
-        backward=px.policies.WeightedSumBackward(),
-        update=px.optim.adam(lr=lr, grad=px.policies.GRAD),
-    )
+    adam = px.optim.adam(lr=lr, grad=px.policies.GRAD)
     fc = px.layers.Dense(D_OUT, shared=True, bias=False, init=px.init.array(W))
     model = support.topology(lambda m, x: m.fc(x), fc=fc)
-    r = support.Runner(support.network(model, input_shape=X.shape, conn_policy=adam))
+    r = support.Runner(support.network(model, input_shape=X.shape, optimizer=adam))
     for _ in range(steps):
         r.step(X, target)
 
@@ -217,8 +217,8 @@ def test_pruning_one_use_leaves_the_other_uses_and_the_weight() -> None:
     """Position 0's first input is loud, so the uses reading it are pruned."""
     x = X.copy()
     x[0, 0] = 1000.0
-    policy = conn_set(None, prune=FromLoudSource())
-    r, fc, _ = one_layer(policy, shared=True, x=x)
+    attrs = updated_by(None, prune=px.policies.Prune(conn=FromLoudSource()))
+    r, fc, _ = one_layer(attrs, shared=True, x=x)
 
     assert len(r.pairs(fc)) == POSITIONS * D_OUT * D_IN - D_OUT
     out = r.predict(x).outputs
@@ -228,21 +228,22 @@ def test_pruning_one_use_leaves_the_other_uses_and_the_weight() -> None:
 
 @pytest.mark.open_question(
     "The untie trait is not designed: its name, its place in the step and its place in "
-    "a policy set are guesses. Untying is one-way."
+    "the phases are guesses (it was a keyword of a connection set; with the sets "
+    "removed it is written here as a network attribute, `untie`). Untying is one-way."
 )
 def test_untied_use_becomes_a_private_weight_and_stays_one() -> None:
     x = X.copy()
     x[0, 0] = 1000.0
 
     @px.policy
-    class UntieFromLoudSource(px.UntieConnPolicy[px.Globals]):
+    class UntieFromLoudSource(px.policies.UntieConnPolicy[px.Globals]):
         def predicate(
             self, u: px.UnitView, c: px.ConnView, cid: px.ConnIdx, g: px.Globals
         ) -> Flag:
             return u[px.ACTIVATION, c[px.FROM_ID, cid]] > 100.0
 
-    policy = conn_set(Accumulate(), untie=UntieFromLoudSource())
-    r, fc, _ = one_layer(policy, shared=True, x=x)
+    attrs = updated_by(Accumulate(), untie=UntieFromLoudSource())
+    r, fc, _ = one_layer(attrs, shared=True, x=x)
     quiet = X  # nothing is loud any more: nothing further is untied
     r.step(quiet, np.zeros((POSITIONS, D_OUT), f32))
     r.step(quiet, np.zeros((POSITIONS, D_OUT), f32))

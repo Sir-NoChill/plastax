@@ -6,6 +6,9 @@ Design document sections 2.2, 2.7 and 3.10; the rules come from
 The network is three inputs and one output. In a step, every input above 0.5 spawns one
 child unit, and a growth rule triggered by new units wires each child to its parent. A
 child outputs ten times its weighted input.
+
+What the network's `grow` creates has the network's policies, so the network's policies
+are a child's and the readout layer says where it differs, as in the sketch.
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ N_INITIAL_UNITS = 4  # three inputs and the output
 
 
 @px.policy
-class TenTimes(px.ForwardUnitPolicy[Scalar, px.Globals]):
+class TenTimes(px.policies.ForwardUnitPolicy[Scalar, px.Globals]):
     combine = px.monoid.sum_
 
     def apply(self, u: px.UnitView, i: px.UnitIdx, g: px.Globals, acc: Scalar) -> Any:
@@ -43,10 +46,8 @@ class TenTimes(px.ForwardUnitPolicy[Scalar, px.Globals]):
 
 
 @px.policy
-class SpawnFromLoudInputs(px.AddUnitPolicy[px.Globals]):
+class SpawnFromLoudInputs(px.policies.AddUnitPolicy[px.Globals]):
     """A unit the topology made spawns a child when its activation is above 0.5."""
-
-    child: px.policies.Unit  # the policy set of every unit this rule creates
 
     def spawn(self, u: px.UnitView, parent: px.UnitIdx, g: px.Globals) -> Flag:
         return (u[BORN, parent] < 0) & (u[px.ACTIVATION, parent] > 0.5)
@@ -58,15 +59,13 @@ class SpawnFromLoudInputs(px.AddUnitPolicy[px.Globals]):
 
 
 @px.policy
-class WireChildToParent(px.ScoreAddConnPolicy[px.Globals]):
+class WireChildToParent(px.policies.ScoreAddConnPolicy[px.Globals]):
     """Connects each unit created this step to its parent."""
 
     candidates = px.Candidates.EXHAUSTIVE
     selection = px.Selection.ALL
     trigger = px.Trigger.ON_UNITS_ADDED
     max_level_gap = 8
-    creates: px.policies.Conn
-    into: px.policies.Unit
 
     def score(
         self, u: px.UnitView, src: px.UnitIdx, dst: px.UnitIdx, g: px.Globals
@@ -81,7 +80,7 @@ class WireChildToParent(px.ScoreAddConnPolicy[px.Globals]):
 
 
 @px.policy
-class BornBeforeThisStep(px.PruneUnitPolicy[px.Globals]):
+class BornBeforeThisStep(px.policies.PruneUnitPolicy[px.Globals]):
     """Removes a created unit, but not in the step it was created."""
 
     def predicate(self, u: px.UnitView, i: px.UnitIdx, g: px.Globals) -> Flag:
@@ -89,11 +88,28 @@ class BornBeforeThisStep(px.PruneUnitPolicy[px.Globals]):
 
 
 @px.policy
-class FromLoudSource(px.PruneConnPolicy[px.Globals]):
+class FromLoudSource(px.policies.PruneConnPolicy[px.Globals]):
     def predicate(
         self, u: px.UnitView, c: px.ConnView, cid: px.ConnIdx, g: px.Globals
     ) -> Flag:
         return u[px.ACTIVATION, c[px.FROM_ID, cid]] > 10.0
+
+
+def readout_policies(prune: Any = None) -> dict[str, Any]:
+    """Layer keywords for the readout: fixed connections into a summing unit.
+
+    The readout's unit is not a child, so both its unit halves replace the network's
+    and it is never pruned. `prune` is a connection half, for its connections.
+    """
+    p = px.policies
+    summed = p.SumThenActivate()
+    return {
+        "forward": p.Forward(unit=summed),
+        "backward": p.Backward(unit=p.ActivationBackward(pre=summed.pre)),
+        "update": None,
+        "prune": None if prune is None else p.Prune(conn=prune, unit=None),
+        "grow": None,
+    }
 
 
 class Growing:
@@ -107,22 +123,22 @@ class Growing:
         readout: Any = None,
     ) -> None:
         p = px.policies
-        self.child = p.Unit(
-            forward=TenTimes(),
-            backward=p.PassThroughBackward(),
-            prune=BornBeforeThisStep() if prune_children else None,
-        )
         self.inputs = px.UnitsRef("inputs")
         self.out = readout or px.layers.Dense(
-            1, bias=False, init=px.init.constant(1.0), conn_policy=support.fixed()
+            1, bias=False, init=px.init.constant(1.0), **readout_policies()
         )
         model = support.topology(lambda m, x: m.out(x.bind(self.inputs)), out=self.out)
         net = support.network(
             model,
             input_shape=(3,),
-            conn_policy=None,
-            add_unit=SpawnFromLoudInputs(child=self.child),
-            add_conn=WireChildToParent(creates=support.fixed(), into=self.child),
+            # A child's policies, and its fixed connection to its parent.
+            forward=p.Forward(conn=p.WeightedSum(), unit=TenTimes()),
+            backward=p.Backward(
+                conn=p.WeightedSumBackward(), unit=p.PassThroughBackward()
+            ),
+            optimizer=None,
+            prune=p.Prune(unit=BornBeforeThisStep()) if prune_children else None,
+            grow=p.Grow(conn=WireChildToParent(), unit=SpawnFromLoudInputs()),
             config=px.Config(
                 propagation=px.Propagation.TOPOLOGICAL,
                 unit_capacity=unit_capacity,
@@ -176,8 +192,13 @@ def test_new_units_are_wired_in_the_step_that_creates_them() -> None:
     assert len({dst for _, dst in new_pairs}) == 2  # one child each
 
 
-def test_child_runs_the_policy_set_named_by_the_spawning_policy() -> None:
-    """A child is not an input like its parent: it has the `child` set's forward."""
+@pytest.mark.open_question(
+    "`child=` was removed. Written to the working answer for network growth (plan Q4, "
+    "the network case, not confirmed): a unit the network's `grow` creates has the "
+    "network's policies."
+)
+def test_child_runs_the_networks_policies() -> None:
+    """A child is not an input like its parent: it has the network's forward."""
     network = Growing()
     r = network.runner
     r.step(SPAWNING, np.zeros(1, f32))
@@ -249,15 +270,7 @@ REDUCE_ALL = pytest.mark.open_question(
 
 
 def reduce_all(prune: Any = None) -> Any:
-    p = px.policies
-    conn = p.Conn(
-        forward=p.WeightedSum(),
-        backward=p.WeightedSumBackward(),
-        update=None,
-        prune=prune,
-        add=None,
-    )
-    return px.layers.ReduceAll(1, init=px.init.constant(1.0), conn_policy=conn)
+    return px.layers.ReduceAll(1, init=px.init.constant(1.0), **readout_policies(prune))
 
 
 @REDUCE_ALL

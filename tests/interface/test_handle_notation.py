@@ -118,7 +118,7 @@ def gradient_step(call: Any, f: Any, target: np.ndarray) -> None:
     """One SGD step through `call(a, b)` matches jax.grad of `f(a, b)`."""
     layers = operands()
     model = support.topology(lambda m, x: call(m.fa(x), m.fb(x)), **layers)
-    net = support.network(model, input_shape=(4,), conn_policy=support.learned(LR))
+    net = support.network(model, input_shape=(4,), **support.learned(LR))
     r = support.Runner(net)
     r.step(X, target)
 

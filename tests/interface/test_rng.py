@@ -26,7 +26,7 @@ X = np.ones(4, f32)
 
 
 @px.policy
-class Draws(px.UpdateUnitPolicy[px.Globals]):
+class Draws(px.policies.UpdateUnitPolicy[px.Globals]):
     """Each step, writes two uniform draws and one normal draw for its unit."""
 
     first: px.UnitField[f32] = -1.0
@@ -43,7 +43,7 @@ class Draws(px.UpdateUnitPolicy[px.Globals]):
 
 
 @px.policy
-class DrawsInForward(px.ForwardUnitPolicy[Scalar, px.Globals]):
+class DrawsInForward(px.policies.ForwardUnitPolicy[Scalar, px.Globals]):
     """A second policy on the same units: writes one uniform draw in the forward
     pass.
     """
@@ -58,7 +58,7 @@ class DrawsInForward(px.ForwardUnitPolicy[Scalar, px.Globals]):
 
 
 @px.policy
-class DrawsTwice(px.UpdateConnPolicy[Scalar, px.Globals]):
+class DrawsTwice(px.policies.UpdateConnPolicy[Scalar, px.Globals]):
     """`contribution` and `step` each take the first draw of this policy's stream."""
 
     combine = px.monoid.sum_
@@ -90,13 +90,13 @@ def drawing_network(
     """x -> fc (UNITS units), whose units run `update` and, if given, `forward`."""
     out = px.UnitsRef("out")
     p = px.policies
-    unit = p.Unit(
-        forward=forward or p.SumThenActivate(),
-        backward=p.PassThroughBackward(),
-        update=update,
-    )
+    halves = {
+        "forward": forward or p.SumThenActivate(),
+        "backward": p.PassThroughBackward(),
+        "update": update,
+    }
     model = support.topology(
-        lambda m, x: m.fc(x).with_policy(unit).bind(out),
+        lambda m, x: m.fc(x).with_policies(**halves).bind(out),
         fc=px.layers.Dense(UNITS, bias=False),
     )
     net = support.network(
@@ -191,14 +191,16 @@ def test_two_methods_of_one_policy_get_the_same_stream() -> None:
     its own first draw from the same stream is the same number.
     """
     update = DrawsTwice()
-    conn = px.policies.Conn(
-        forward=px.policies.WeightedSum(),
-        backward=px.policies.WeightedSumBackward(),
-        update=update,
-    )
     fc = px.layers.Dense(8, bias=False)
     model = support.topology(lambda m, x: m.fc(x), fc=fc)
-    r = support.Runner(support.network(model, input_shape=(4,), conn_policy=conn))
+    r = support.Runner(
+        support.network(
+            model,
+            input_shape=(4,),
+            optimizer=None,
+            update=px.policies.Update(conn=update),
+        )
+    )
     r.step(X, np.zeros(8, f32))
 
     in_contribution = r.conn_field(fc, update.in_contribution)

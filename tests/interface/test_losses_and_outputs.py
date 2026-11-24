@@ -31,7 +31,7 @@ def cross_entropy(logits: jax.Array, target: jax.Array) -> jax.Array:
 
 
 @px.policy
-class ErrorTimesTwo(px.LossPolicy[px.Globals]):
+class ErrorTimesTwo(px.policies.LossPolicy[px.Globals]):
     """loss = sum((y - t)^2); the value it returns as the seed is 2 * (y - t)."""
 
     seed: px.UnitField[f32]
@@ -88,8 +88,8 @@ def test_loss_over_the_last_axis_is_one_softmax_per_group() -> None:
     net = support.network(
         model,
         input_shape=(4,),
-        conn_policy=support.learned(LR),
-        loss=px.SoftmaxCrossEntropyLossPolicy(seed=px.policies.SEED, axis=-1),
+        **support.learned(LR),
+        loss=px.policies.SoftmaxCrossEntropyLossPolicy(seed=px.policies.SEED, axis=-1),
     )
     r = support.Runner(net)
     result = r.step(X, target)
@@ -103,7 +103,7 @@ def test_loss_over_the_last_axis_is_one_softmax_per_group() -> None:
 
 def test_loss_applied_to_each_handle_takes_targets_by_position() -> None:
     identity = px.activations.identity
-    ce = px.SoftmaxCrossEntropyLossPolicy(seed=px.policies.SEED)
+    ce = px.policies.SoftmaxCrossEntropyLossPolicy(seed=px.policies.SEED)
     head_a = px.layers.Dense(3, bias=False, init=px.init.array(W[:3]))
     head_b = px.layers.Dense(2, bias=False, init=px.init.array(W[3:5]))
 
@@ -111,9 +111,7 @@ def test_loss_applied_to_each_handle_takes_targets_by_position() -> None:
         return identity(m.a(x), loss=ce), identity(m.b(x), loss=ce)
 
     model = support.topology(call, a=head_a, b=head_b)
-    net = support.network(
-        model, input_shape=(4,), conn_policy=support.learned(LR), loss=None
-    )
+    net = support.network(model, input_shape=(4,), **support.learned(LR), loss=None)
     r = support.Runner(net)
     targets = (np.array([0, 0, 1], f32), np.array([1, 0], f32))
     result = r.step(X, targets)
@@ -144,7 +142,7 @@ def test_custom_loss_sees_the_output_units_and_writes_its_seed_there() -> None:
     net = support.network(
         model,
         input_shape=(4,),
-        conn_policy=support.learned(LR),
+        **support.learned(LR),
         loss=ErrorTimesTwo(seed=seed),
     )
     r = support.Runner(net)
@@ -168,9 +166,7 @@ def test_custom_loss_sees_the_output_units_and_writes_its_seed_there() -> None:
 def test_network_with_no_loss_runs_forward_and_has_no_loss_value() -> None:
     fc = px.layers.Dense(6, bias=False, init=px.init.array(W))
     model = support.topology(lambda m, x: m.fc(x), fc=fc)
-    net = support.network(
-        model, input_shape=(4,), conn_policy=support.fixed(), loss=px.NO_LOSS
-    )
+    net = support.network(model, input_shape=(4,), optimizer=None, loss=px.NO_LOSS)
     result = support.Runner(net).step(X)
 
     support.close(result.outputs, W @ X)

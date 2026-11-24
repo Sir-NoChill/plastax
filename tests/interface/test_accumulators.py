@@ -1,7 +1,7 @@
 """Accumulators: what passes from a connection's `map` to a unit's `apply`.
 
 Design document section 3.6. An accumulator may be a struct of monoids, and a network
-whose policy sets have different accumulators reduces into their product. The error for
+whose layers have different accumulators reduces into their product. The error for
 a connection attached to a unit with a different accumulator is in test_build_errors.py.
 """
 
@@ -27,7 +27,7 @@ W2 = np.array([[0.5, -1.0, 2.0], [1.5, 0.25, -0.75]], f32)
 
 
 @px.policy
-class ValueAndCount(px.ForwardConnPolicy[Pair, px.Globals]):
+class ValueAndCount(px.policies.ForwardConnPolicy[Pair, px.Globals]):
     """Contributes (weighted value, 1)."""
 
     def map(
@@ -44,7 +44,7 @@ class ValueAndCount(px.ForwardConnPolicy[Pair, px.Globals]):
 
 
 @px.policy
-class Mean(px.ForwardUnitPolicy[Pair, px.Globals]):
+class Mean(px.policies.ForwardUnitPolicy[Pair, px.Globals]):
     """Outputs the mean of its inputs' weighted values; keeps both sums."""
 
     combine = (px.monoid.sum_, px.monoid.sum_)
@@ -59,7 +59,7 @@ class Mean(px.ForwardUnitPolicy[Pair, px.Globals]):
 
 
 @px.policy
-class Largest(px.ForwardUnitPolicy[Scalar, px.Globals]):
+class Largest(px.policies.ForwardUnitPolicy[Scalar, px.Globals]):
     """Outputs the largest of its inputs' weighted values."""
 
     combine = px.monoid.max_
@@ -69,7 +69,7 @@ class Largest(px.ForwardUnitPolicy[Scalar, px.Globals]):
 
 
 @px.policy
-class WeightAndReader(px.BackwardConnPolicy[Pair, px.Globals]):
+class WeightAndReader(px.policies.BackwardConnPolicy[Pair, px.Globals]):
     """Sends back (this connection's weight, 1) to its source."""
 
     def map(
@@ -86,7 +86,7 @@ class WeightAndReader(px.BackwardConnPolicy[Pair, px.Globals]):
 
 
 @px.policy
-class Mirror(px.BackwardUnitPolicy[Pair, px.Globals]):
+class Mirror(px.policies.BackwardUnitPolicy[Pair, px.Globals]):
     """A unit learns the sum of its outgoing weights and how many connections read
     it.
     """
@@ -99,21 +99,19 @@ class Mirror(px.BackwardUnitPolicy[Pair, px.Globals]):
         return px.UnitWrite.of((self.weight_out, acc[0]), (self.readers, acc[1]))
 
 
-def frozen(forward: Any = None, backward: Any = None) -> Any:
+def frozen(forward: Any, *, conn: Any = None) -> dict[str, Any]:
+    """Layer keywords: units that reduce with `forward`, connections nothing changes.
+
+    The connections map with `conn` going forward, or as the network's do when it is
+    not given. Going backward the units pass through.
+    """
     p = px.policies
-    return p.Conn(
-        forward=forward or p.WeightedSum(),
-        backward=backward or p.WeightedSumBackward(),
-        update=None,
-        prune=None,
-        add=None,
-    )
-
-
-def unit(forward: Any, backward: Any = None) -> Any:
-    return px.policies.Unit(
-        forward=forward, backward=backward or px.policies.PassThroughBackward()
-    )
+    halves = {"unit": forward} if conn is None else {"conn": conn, "unit": forward}
+    return {
+        "forward": p.Forward(**halves),
+        "backward": p.Backward(unit=p.PassThroughBackward()),
+        **support.fixed(),
+    }
 
 
 def test_accumulator_may_be_a_struct_of_monoids() -> None:
@@ -123,8 +121,7 @@ def test_accumulator_may_be_a_struct_of_monoids() -> None:
         3,
         bias=False,
         init=px.init.array(W1),
-        conn_policy=frozen(forward=ValueAndCount()),
-        unit_policy=unit(mean),
+        **frozen(mean, conn=ValueAndCount()),
     )
     model = support.topology(lambda m, x: m.fc(x).bind(out), fc=fc)
     r = support.Runner(support.network(model, input_shape=(4,)))
@@ -135,7 +132,7 @@ def test_accumulator_may_be_a_struct_of_monoids() -> None:
     support.close(r.field(mean.count, out), np.full(3, 4.0, f32))
 
 
-def test_policy_sets_with_different_accumulators_share_a_network() -> None:
+def test_layers_with_different_accumulators_share_a_network() -> None:
     """A mean layer (pair of sums), a summing layer, a max layer and product units."""
     w3 = np.array([[1.0, -2.0], [0.5, 3.0]], f32)
 
@@ -149,16 +146,14 @@ def test_policy_sets_with_different_accumulators_share_a_network() -> None:
             3,
             bias=False,
             init=px.init.array(W1),
-            conn_policy=frozen(forward=ValueAndCount()),
-            unit_policy=unit(Mean()),
+            **frozen(Mean(), conn=ValueAndCount()),
         ),
         summed=px.layers.Dense(2, bias=False, init=px.init.array(W2)),
         largest=px.layers.Dense(
             2,
             bias=False,
             init=px.init.array(w3),
-            conn_policy=frozen(),
-            unit_policy=unit(Largest()),
+            **frozen(Largest()),
         ),
     )
     out = support.Runner(support.network(model, input_shape=(4,))).predict(X).outputs
@@ -176,18 +171,19 @@ def test_backward_accumulator_is_reduced_at_the_source() -> None:
         3,
         bias=False,
         init=px.init.array(W1),
-        unit_policy=unit(px.policies.SumThenActivate(), backward=mirror),
+        backward=px.policies.Backward(unit=mirror),
     )
     fc2 = px.layers.Dense(
         2,
         bias=False,
         init=px.init.array(W2),
-        conn_policy=frozen(backward=WeightAndReader()),
+        backward=px.policies.Backward(conn=WeightAndReader()),
+        **support.fixed(),
     )
     model = support.topology(
         lambda m, x: m.fc2(m.fc1(x).bind(hidden)), fc1=fc1, fc2=fc2
     )
-    r = support.Runner(support.network(model, input_shape=(4,), conn_policy=frozen()))
+    r = support.Runner(support.network(model, input_shape=(4,), optimizer=None))
     r.step(X, np.zeros(2, f32))
 
     support.close(r.field(mirror.weight_out, hidden), W2.sum(axis=0))
@@ -197,7 +193,7 @@ def test_backward_accumulator_is_reduced_at_the_source() -> None:
 @pytest.mark.open_question(
     "What a unit with no incoming connections is handed. Assumed: the identity of its "
     "monoid, so a sum gives 0, a max gives -inf and a product unit gives 1."
-) # Accepted
+)  # Accepted
 @pytest.mark.parametrize(
     ("policy", "expected"),
     [("sum", 0.0), ("max", -np.inf)],
@@ -212,8 +208,7 @@ def test_unit_with_no_incoming_connections_gets_the_identity(
         connectivity=wiring,
         bias=False,
         init=px.init.constant(1.0),
-        conn_policy=frozen(),
-        unit_policy=unit(forward),
+        **frozen(forward),
     )
     model = support.topology(lambda m, x: m.fc(x), fc=fc)
     out = support.Runner(support.network(model, input_shape=(4,))).predict(X).outputs

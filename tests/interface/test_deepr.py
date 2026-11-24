@@ -48,7 +48,7 @@ class Globals:
 
 
 @px.policy
-class DeepRUpdate(px.UpdateConnPolicy[Scalar, Globals]):
+class DeepRUpdate(px.policies.UpdateConnPolicy[Scalar, Globals]):
     combine = px.monoid.sum_
     crossed: px.ConnField[np.bool_] = False
 
@@ -72,7 +72,7 @@ class DeepRUpdate(px.UpdateConnPolicy[Scalar, Globals]):
 
 
 @px.policy
-class SignCrossPrune(px.PruneConnPolicy[Globals]):
+class SignCrossPrune(px.policies.PruneConnPolicy[Globals]):
     crossed: px.ConnField[np.bool_]
 
     def predicate(
@@ -82,7 +82,7 @@ class SignCrossPrune(px.PruneConnPolicy[Globals]):
 
 
 @px.policy
-class RandomRegrow(px.ProposeAddConnPolicy[Globals]):
+class RandomRegrow(px.policies.ProposeAddConnPolicy[Globals]):
     proposer = px.Proposer.PER_LAYER
     proposals_per_proposer = 256
     dedupe_live = True
@@ -103,25 +103,21 @@ class RandomRegrow(px.ProposeAddConnPolicy[Globals]):
         return px.ConnWrite.of((px.WEIGHT, 0.0))
 
 
-def policy_sets(*, regrow: bool) -> tuple[Any, Any]:
-    """(rewired, fixed): the sketch's two connection sets, sharing one update policy."""
+def deepr(*, regrow: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(network, rewired): the sketch's network update and its rewired layer's keywords.
+
+    Every connection takes the network's DeepR update. The rewired layer adds pruning
+    on a sign change and, with `regrow`, growth; a layer given nothing has neither.
+    """
     p = px.policies
     update = DeepRUpdate()
-    rewired = p.Conn(
-        forward=p.WeightedSum(),
-        backward=p.WeightedSumBackward(),
-        update=update,
-        prune=SignCrossPrune(crossed=update.crossed),
-        add=RandomRegrow() if regrow else None,
-    )
-    fixed = p.Conn(
-        forward=p.WeightedSum(),
-        backward=p.WeightedSumBackward(),
-        update=update,
-        prune=None,
-        add=None,
-    )
-    return rewired, fixed
+    network = {"optimizer": None, "update": p.Update(conn=update)}
+    rewired: dict[str, Any] = {
+        "prune": p.Prune(conn=SignCrossPrune(crossed=update.crossed))
+    }
+    if regrow:
+        rewired["grow"] = p.Grow(conn=RandomRegrow())
+    return network, rewired
 
 
 def two_layers(
@@ -129,18 +125,17 @@ def two_layers(
 ) -> tuple[support.Runner, Any, Any]:
     """x -> hidden (tanh, rewired without regrowth) -> out (fixed structure)."""
     tanh = px.activations.tanh
-    rewired, fixed = policy_sets(regrow=False)
-    hidden = px.layers.Dense(3, bias=False, init=px.init.array(w1), conn_policy=rewired)
-    out = px.layers.Dense(2, bias=False, init=px.init.array(W2), conn_policy=fixed)
+    network, rewired = deepr(regrow=False)
+    hidden = px.layers.Dense(3, bias=False, init=px.init.array(w1), **rewired)
+    out = px.layers.Dense(2, bias=False, init=px.init.array(W2))
     model = support.topology(
         lambda m, x: m.out(tanh(m.hidden(x))), hidden=hidden, out=out
     )
     net = support.network(
         model,
         input_shape=(4,),
-        conn_policy=None,
-        add_conn=None,
         config=px.Config(propagation=px.Propagation.TOPOLOGICAL, seed=seed),
+        **network,
     )
     return support.Runner(net, globals=Globals(hp=hp)), hidden, out
 
@@ -176,12 +171,10 @@ def test_noise_has_the_scale_the_temperature_sets() -> None:
     """With zero input the gradient is zero, so a weight moves by the noise alone."""
     hp = Params(lr=0.5, l1=0.0, temperature=1e-4)
     fan_in, units = 32, 64
-    rewired, _ = policy_sets(regrow=False)
-    fc = px.layers.Dense(
-        units, bias=False, init=px.init.constant(1.0), conn_policy=rewired
-    )
+    network, rewired = deepr(regrow=False)
+    fc = px.layers.Dense(units, bias=False, init=px.init.constant(1.0), **rewired)
     model = support.topology(lambda m, x: m.fc(x), fc=fc)
-    net = support.network(model, input_shape=(fan_in,), conn_policy=None, add_conn=None)
+    net = support.network(model, input_shape=(fan_in,), **network)
     r = support.Runner(net, globals=Globals(hp=hp))
     r.step(np.zeros(fan_in, f32), np.zeros(units, f32))
 
@@ -249,20 +242,20 @@ def test_weight_starting_at_zero_may_take_either_sign() -> None:
 def test_rewired_layer_keeps_its_connection_count_while_it_rewires() -> None:
     n_in, n_hidden, fan_in = 16, 8, 4
     hp = Params(lr=0.05, l1=0.01, temperature=1e-4)
-    rewired, fixed = policy_sets(regrow=True)
+    network, rewired = deepr(regrow=True)
     hidden = px.layers.Dense(
         n_hidden,
         connectivity=px.layers.sparse(fan_in=fan_in, capacity=px.Capacity.INITIAL),
         bias=False,
         init=px.init.lecun_uniform(),
-        conn_policy=rewired,
         hint=px.Hint(format=px.Format.COO),
+        **rewired,
     )
-    out = px.layers.Dense(2, bias=False, conn_policy=fixed)
+    out = px.layers.Dense(2, bias=False)
     model = support.topology(
         lambda m, x: m.out(px.activations.tanh(m.hidden(x))), hidden=hidden, out=out
     )
-    net = support.network(model, input_shape=(n_in,), conn_policy=None, add_conn=None)
+    net = support.network(model, input_shape=(n_in,), **network)
     r = support.Runner(net, globals=Globals(hp=hp))
     initial = set(r.pairs(hidden))
     assert len(initial) == n_hidden * fan_in

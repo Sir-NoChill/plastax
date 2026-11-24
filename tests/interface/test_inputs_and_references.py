@@ -39,7 +39,7 @@ class TwoInputs(px.layers.Module):
 
 
 @px.policy
-class TimesReferencedUnit(px.ForwardConnPolicy[Scalar, px.Globals]):
+class TimesReferencedUnit(px.policies.ForwardConnPolicy[Scalar, px.Globals]):
     """A weighted sum scaled by the activation of one particular unit."""
 
     scale_by: px.UnitRef
@@ -59,21 +59,19 @@ class TimesReferencedUnit(px.ForwardConnPolicy[Scalar, px.Globals]):
 
 
 @px.policy
-class RemembersActivation(px.UpdateUnitPolicy[px.Globals]):
+class RemembersActivation(px.policies.UpdateUnitPolicy[px.Globals]):
     remembered: px.UnitField[f32] = 0.0
 
     def update(self, u: px.UnitView, i: px.UnitIdx, g: px.Globals) -> Any:
         return px.UnitWrite.of((self.remembered, u[px.ACTIVATION, i]))
 
 
-def scaled_by(ref: Any) -> Any:
-    return px.policies.Conn(
-        forward=TimesReferencedUnit(scale_by=ref),
-        backward=px.policies.WeightedSumBackward(),
-        update=None,
-        prune=None,
-        add=None,
-    )
+def scaled_by(ref: Any) -> dict[str, Any]:
+    """Layer keywords: fixed connections whose forward value is scaled by `ref`."""
+    return {
+        "forward": px.policies.Forward(conn=TimesReferencedUnit(scale_by=ref)),
+        **support.fixed(),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -105,19 +103,18 @@ def test_one_input_may_be_given_as_input_shape() -> None:
     support.close(r.predict(FRAME_VALUE).outputs, WF @ FRAME_VALUE)
 
 
-def test_input_unit_is_an_ordinary_unit_with_a_policy_set() -> None:
-    """An input unit runs the policies of its set; only its activation comes from
+def test_input_unit_is_an_ordinary_unit_with_policies() -> None:
+    """An input unit runs the policies it is given; only its activation comes from
     data.
     """
     remembers = RemembersActivation()
-    watched = px.policies.Unit(update=remembers)
 
     class Watched(px.layers.Module):
         def setup(self) -> None:
             self.fc = px.layers.Dense(3, bias=False, init=px.init.array(WF))
 
         def __call__(self, frame: Any) -> Any:
-            return self.fc(frame.with_policy(watched))
+            return self.fc(frame.with_policies(update=remembers))
 
     r = support.Runner(support.network(Watched(), inputs={FRAME: (4,)}))
     r.step({FRAME: FRAME_VALUE}, np.zeros(3, f32))
@@ -132,7 +129,7 @@ def test_single_unit_input_is_a_reference_a_policy_can_hold() -> None:
     class Gained(px.layers.Module):
         def setup(self) -> None:
             self.fc = px.layers.Dense(
-                3, bias=False, init=px.init.array(WF), conn_policy=scaled_by(GAIN)
+                3, bias=False, init=px.init.array(WF), **scaled_by(GAIN)
             )
 
         def __call__(self, frame: Any, gain: Any) -> Any:
@@ -159,14 +156,14 @@ def test_reference_bound_in_the_topology_resolves_to_that_unit() -> None:
         def setup(self) -> None:
             self.pick = px.layers.Dense(1, bias=False, init=px.init.array(w_pick))
             self.fc = px.layers.Dense(
-                3, bias=False, init=px.init.array(WF), conn_policy=scaled_by(PICKED)
+                3, bias=False, init=px.init.array(WF), **scaled_by(PICKED)
             )
 
         def __call__(self, frame: Any) -> Any:
             self.pick(frame).bind(PICKED)
             return self.fc(frame)
 
-    net = support.network(Picks(), inputs={FRAME: (4,)}, conn_policy=support.fixed())
+    net = support.network(Picks(), inputs={FRAME: (4,)}, optimizer=None)
     out = support.Runner(net).predict({FRAME: FRAME_VALUE}).outputs
 
     support.close(out, float(w_pick[0] @ FRAME_VALUE) * (WF @ FRAME_VALUE))
@@ -191,7 +188,7 @@ def test_referenced_unit_keeps_its_meaning_when_units_are_laid_out_differently()
             self.unrelated = px.layers.Dense(5, bias=False)
             self.pick = px.layers.Dense(1, bias=False, init=px.init.array(w_pick))
             self.fc = px.layers.Dense(
-                3, bias=False, init=px.init.array(WF), conn_policy=scaled_by(PICKED)
+                3, bias=False, init=px.init.array(WF), **scaled_by(PICKED)
             )
 
         def __call__(self, frame: Any) -> Any:
@@ -200,7 +197,7 @@ def test_referenced_unit_keeps_its_meaning_when_units_are_laid_out_differently()
             return self.fc(frame)
 
     net = support.network(
-        PicksAfterAnotherLayer(), inputs={FRAME: (4,)}, conn_policy=support.fixed()
+        PicksAfterAnotherLayer(), inputs={FRAME: (4,)}, optimizer=None
     )
     out = support.Runner(net).predict({FRAME: FRAME_VALUE}).outputs
 

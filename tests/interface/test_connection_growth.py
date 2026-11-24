@@ -2,11 +2,10 @@
 
 Design document sections 3.6 and 3.10. Growth has two forms:
 
-- carried by a connection policy set (`add=`): confined to the layer the set is attached
-  to, and the new connections belong to that set;
-- the network's `add_conn`: may connect any two units, and names what it creates and
-what
-  it may connect into.
+- a layer's `grow=`: confined to the layer it is given to, and the new connections
+  belong to that layer;
+- the network's `grow`: may connect any two units, and what it creates has the
+  network's policies.
 
 A layer with `capacity=INITIAL` has exactly as many connection slots as it starts with,
 so growth can only refill what pruning freed.
@@ -42,7 +41,7 @@ GROWN_WEIGHT = 0.5
 
 
 @px.policy
-class OriginalFromNegativeSource(px.PruneConnPolicy[px.Globals]):
+class OriginalFromNegativeSource(px.policies.PruneConnPolicy[px.Globals]):
     """Prunes a connection the topology made whose source is negative.
 
     Grown connections are left alone, so with a fixed input all pruning happens in the
@@ -56,7 +55,7 @@ class OriginalFromNegativeSource(px.PruneConnPolicy[px.Globals]):
 
 
 @px.policy
-class Refill(px.ProposeAddConnPolicy[px.Globals]):
+class Refill(px.policies.ProposeAddConnPolicy[px.Globals]):
     """Proposes random connections inside its layer."""
 
     proposer = px.Proposer.PER_LAYER
@@ -81,30 +80,31 @@ class Refill(px.ProposeAddConnPolicy[px.Globals]):
         return px.ConnWrite.of((px.WEIGHT, GROWN_WEIGHT), (BORN, g.step))
 
 
-def rewired(*, proposals: int = 64, update: Any = None) -> Any:
+def rewired(*, proposals: int = 64, update: Any = None) -> dict[str, Any]:
+    """Layer keywords: pruned and refilled; trained only by `update`."""
     p = px.policies
-    return p.Conn(
-        forward=p.WeightedSum(),
-        backward=p.WeightedSumBackward(),
-        update=update,
-        prune=OriginalFromNegativeSource(),
-        add=Refill(proposals_per_proposer=proposals),
-    )
+    return {
+        "update": None if update is None else p.Update(conn=update),
+        "prune": p.Prune(conn=OriginalFromNegativeSource()),
+        "grow": p.Grow(conn=Refill(proposals_per_proposer=proposals)),
+    }
 
 
-def rewiring_network(policy: Any, fmt: str = "COO") -> tuple[support.Runner, Any, Any]:
+def rewiring_network(
+    policies: dict[str, Any], fmt: str = "COO"
+) -> tuple[support.Runner, Any, Any]:
     """x -> hidden (sparse, rewired, count conserved) -> out (fixed)."""
     hidden = px.layers.Dense(
         N_HIDDEN,
         connectivity=px.layers.sparse(fan_in=FAN_IN, capacity=px.Capacity.INITIAL),
         bias=False,
         init=px.init.constant(1.0),
-        conn_policy=policy,
         hint=px.Hint(format=getattr(px.Format, fmt)),
+        **policies,
     )
-    out = px.layers.Dense(2, bias=False, conn_policy=support.fixed())
+    out = px.layers.Dense(2, bias=False, **support.fixed())
     model = support.topology(lambda m, x: m.out(m.hidden(x)), hidden=hidden, out=out)
-    net = support.network(model, input_shape=(N_IN,), conn_policy=None, add_conn=None)
+    net = support.network(model, input_shape=(N_IN,), optimizer=None)
     return support.Runner(net), hidden, out
 
 
@@ -162,8 +162,8 @@ def test_grown_connection_takes_its_values_from_the_growth_policys_init() -> Non
     assert len(set(born[born >= 0].tolist())) == 1  # all made in the same step
 
 
-def test_grown_connection_belongs_to_the_set_that_grew_it() -> None:
-    """The set's update policy trains the connections the set's growth created."""
+def test_grown_connection_belongs_to_the_layer_that_grew_it() -> None:
+    """The layer's update policy trains the connections the layer's growth created."""
     sgd = px.optim.sgd(lr=0.1, grad=px.policies.GRAD)
     r, hidden, _ = rewiring_network(rewired(update=sgd))
     r.step(X, np.array([10.0, -10.0], f32))
@@ -209,7 +209,7 @@ TARGET = px.UnitRef("target")
 
 
 @px.policy
-class LoudUnitsToTarget(px.ProposeAddConnPolicy[px.Globals]):
+class LoudUnitsToTarget(px.policies.ProposeAddConnPolicy[px.Globals]):
     """Every unit whose activation is above 5 proposes a connection to one unit."""
 
     proposer = px.Proposer.PER_UNIT
@@ -217,8 +217,6 @@ class LoudUnitsToTarget(px.ProposeAddConnPolicy[px.Globals]):
     max_level_gap = 8
     dedupe_live = True
     target: px.UnitRef
-    creates: px.policies.Conn
-    into: px.policies.Unit
 
     def propose(
         self, u: px.UnitView, i: px.UnitIdx, j: px.ProposalIdx, g: px.Globals
@@ -235,22 +233,27 @@ class LoudUnitsToTarget(px.ProposeAddConnPolicy[px.Globals]):
 class SkipNetwork:
     """x (3, loud) -> hidden (2, quiet) -> out (1). Growth adds skips into `target`.
 
-    The output unit has the unit policy set `special`, which is what the growth rule may
-    connect into. With `target="out"` the rule aims there. With `target="lone"` it aims
-    at a unit of the default set instead, which it may not connect into.
+    The network trains nothing, and what its growth creates has the network's policies,
+    so a skip is never trained. With `trained` the layers have an update of their own.
+    With `target="out"` the rule aims at the output unit. With `target="lone"` it aims
+    at the unit of another layer instead.
     """
 
     def __init__(
         self, *, target: str = "out", trained: bool = False, fmt: str = "COO"
     ) -> None:
-        plain = px.policies.summing()
-        special = px.policies.summing()  # the same behaviour, a distinct set
-        self.hidden = px.layers.Dense(2, bias=False, init=px.init.array(W_HIDDEN))
-        self.out = px.layers.Dense(1, bias=False, init=px.init.array(W_OUT))
+        sgd = px.optim.sgd(lr=SKIP_LR, grad=px.policies.GRAD)
+        own: dict[str, Any] = (
+            {"update": px.policies.Update(conn=sgd)} if trained else {}
+        )
+        self.hidden = px.layers.Dense(
+            2, bias=False, init=px.init.array(W_HIDDEN), **own
+        )
+        self.out = px.layers.Dense(1, bias=False, init=px.init.array(W_OUT), **own)
 
         def call(m: Any, x: Any) -> Any:
             lone = m.lone(x)
-            y = m.out(m.hidden(x)).with_policy(special)
+            y = m.out(m.hidden(x))
             (y if target == "out" else lone).bind(TARGET)
             return y
 
@@ -258,16 +261,13 @@ class SkipNetwork:
             call,
             hidden=self.hidden,
             out=self.out,
-            lone=px.layers.Dense(1, bias=False, init=px.init.constant(1e-3)),
+            lone=px.layers.Dense(1, bias=False, init=px.init.constant(1e-3), **own),
         )
         net = support.network(
             model,
             input_shape=(3,),
-            conn_policy=support.learned(SKIP_LR) if trained else support.fixed(),
-            unit_policy=plain,
-            add_conn=LoudUnitsToTarget(
-                target=TARGET, creates=support.fixed(), into=special
-            ),
+            optimizer=None,
+            grow=px.policies.Grow(conn=LoudUnitsToTarget(target=TARGET)),
             config=px.Config(
                 format=getattr(px.Format, fmt),
                 propagation=px.Propagation.TOPOLOGICAL,
@@ -299,8 +299,13 @@ def test_network_level_growth_does_not_repeat_a_live_connection() -> None:
     assert r.num_connections() == after_first
 
 
-def test_created_connections_carry_the_set_named_by_creates() -> None:
-    """`creates` is a frozen set, so the skips are not trained though the layers are."""
+@pytest.mark.open_question(
+    "`creates=` was removed. Written to the working answer for network growth (plan "
+    "Q4, the network case, not confirmed): a connection the network's `grow` creates "
+    "has the network's policies, here no update, and the layers override `update`."
+)
+def test_created_connections_carry_the_networks_policies() -> None:
+    """The network has no update, so the skips are not trained though the layers are."""
     network = SkipNetwork(trained=True)
     r = network.runner
     r.step(LOUD, np.zeros(1, f32))  # the skips are made
@@ -314,13 +319,14 @@ def test_created_connections_carry_the_set_named_by_creates() -> None:
 
 
 @pytest.mark.open_question(
-    "A proposal into a unit outside the rule's `into` set is not created and is "
-    "emitted "
-    "as a non-fatal error. How the error queue is held and read is undecided; "
+    "`into=` was removed, so nothing here marks `lone` as a unit the rule may not "
+    "connect into: the only refusal the layer-policies plan names is a unit that "
+    "cannot reduce the network's connection. What this test should refuse is to be "
+    "decided. How the error queue is held and read is undecided too; "
     "`result.errors.refused_growth` is a guess."
 )
 def test_proposal_into_a_unit_outside_into_is_refused_and_reported() -> None:
-    r = SkipNetwork(target="lone").runner  # `lone` is not of the `into` set
+    r = SkipNetwork(target="lone").runner  # was: `lone` is not of the `into` set
     before = r.num_connections()
     result = r.step(LOUD, np.zeros(1, f32))
 

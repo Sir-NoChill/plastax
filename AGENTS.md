@@ -56,11 +56,11 @@ These are design decisions already made. Violating one is a failed change
    (`topo.resort`) — both host-side, both producing a new `NetworkStatic`.
 3. **Live counts are derived** from tombstone (`DEAD`) masks, never stored.
 4. **Dead slots never change a shape.** A dead connection is silenced in place:
-   in the edge sweep it sends its monoid's identity (a select on the values,
-   which fuses into the map), and elsewhere, and for integer values, its index
-   is redirected to `num_units` / bucket capacity so `segment_reduce` with
-   `FILL_OR_DROP` drops it (the null-slot trick). Never a boolean-masked gather
-   that changes shape.
+   its index is redirected to `num_units` / bucket capacity so `segment_reduce`
+   with `FILL_OR_DROP` drops it (the null-slot trick), or, in the edge sweep
+   compiled for the CPU, it sends its monoid's identity
+   (`sweep.silences_dead_by_value`). Never a boolean-masked gather that
+   changes shape.
 5. **The step is shape-preserving on the state pytree** so every leaf donates;
    the "donated buffers were not usable" warning is promoted to a **hard error**
    in CI (`pyproject.toml` filterwarnings).
@@ -181,9 +181,17 @@ operations left in a compiled step and lists what each fusion contains.
   saves is large (a policy that applies to one layer's run of a shared bucket),
   not to skip a cheap elementwise function. Applying units over the runs of one
   level in place of a mask made a deep network 23 to 42% slower.
-- **Put a mask on the values, not on the indices, of a scatter** where the
-  values have an identity. A select on the values joins the fusion that
-  computes them; a select on the indices is an operation of its own on the CPU.
+- **Masking a scatter: by index on the GPU, by value on the CPU.** On the CPU
+  a select on the indices is an operation of its own and a select on the
+  values joins the fusion that computes them, so sending an identity is one
+  operation fewer. On the GPU the index select is fused into the scatter
+  anyway and an out-of-range write is dropped for free, while an identity is a
+  real write.
+- **Never send many scatter writes to one address.** A GPU scatter-add
+  serializes on a shared target: 1.5M dead slots all adding zero to unit 0 made
+  the forward pass ten times slower, and spreading the same writes over the
+  units removed all but a fifth of that. Dense benchmarks do not show this;
+  **measure a network with dead slots too** (`examples/benchmarks/churn_probe.py`).
 - **A device-dependent choice needs a proof that the result is the same**, and
   a test that runs both forms on whole steps, since CI compiles for the CPU
   only.

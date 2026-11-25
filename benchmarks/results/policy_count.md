@@ -194,3 +194,60 @@ scatter-add of zero to the slot's stale target, and a slot that never held a con
 has target 0, so millions of writes land on one unit. The builder's notes record the same
 effect from long runs of atomic adds at one address. The dense benchmark above could not
 show this: it has no dead slots but the spare ones.
+
+## The cause, isolated: scatter writes to one address
+
+The scatter alone (`jax.ops.segment_sum` of 4.2M slots into 49,152 units, GTX 1660 SUPER),
+timed with the dead slots' targets placed four ways. Both forms compile to two fusions, so
+this is not a difference in what fuses.
+
+| Live / dead | Dead slots point at | Null-slot index (ms) | Identity value (ms) |
+|---|---|---|---|
+| 2.7M / 1.5M | unit 0 (a slot never used) | 0.49 | 3.67 |
+| | one unit in the middle | 0.49 | 2.82 |
+| | random units | 0.70 | 0.78 |
+| | spread evenly | 0.54 | 0.68 |
+| 0.4M / 3.8M | unit 0 | 0.16 | 6.07 |
+| | one unit in the middle | 0.25 | 6.12 |
+| | random units | 0.27 | 0.62 |
+| | spread evenly | 0.24 | 0.44 |
+
+Two effects, the first much the larger:
+
+1. **Writes to one address serialize.** Sending the identity to one unit costs 7 to 40
+   times the null slot; sending the same identities to spread units costs 1.3 to 1.8 times.
+2. **A dropped write is free; an identity is a write.** The null slot's time follows the
+   live count (0.49 ms for 2.7M live, 0.16 for 0.4M). The identity form writes every slot.
+
+Inside plastax, the churn network's forward pass, with the same three forms:
+
+| Form | Forward (ms) | Forward + prune (ms) |
+|---|---|---|
+| null-slot index | 0.69 | 0.99 |
+| identity value | 6.80 | 7.14 |
+| identity value, dead targets spread over the units | 0.82 | 1.12 |
+
+The same scatter on the CPU (fusions in the compiled function: 4 for the index, 3 for the
+value):
+
+| Live / dead | Dead slots point at | Null-slot index (ms) | Identity value (ms) |
+|---|---|---|---|
+| 2.7M / 1.5M | unit 0 | 6.55 | 6.09 |
+| | random units | 6.49 | 4.85 |
+| | spread evenly | 6.36 | 4.42 |
+| 0.4M / 3.8M | unit 0 | 5.71 | 8.31 |
+| | random units | 5.43 | 4.76 |
+| | spread evenly | 5.44 | 3.82 |
+
+On the CPU the identity is 25 to 30% faster when the dead targets are spread, about equal
+with a third of the slots dead at one unit, and 45% slower with nine tenths dead at one
+unit.
+
+**What is in the code now** (`sweep.silences_dead_by_value`): the null-slot index when
+compiled for a GPU, the identity value when compiled for the CPU. After it, the churn
+network's forward pass on the GPU is 0.68 ms (0.67 before any of this) and the dense
+128-layer network on the CPU keeps its 1164 operations and 2.3 ms.
+
+Not done: giving never-used slots spread targets when a network is built, which would
+remove the one case where the identity loses on the CPU. The churn probe did not finish on
+the CPU in nine minutes at 0.54M connections, so there is no CPU figure for it.

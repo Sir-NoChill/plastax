@@ -54,20 +54,23 @@ mask; there is no maintained counter.
 
 A dead connection is silenced where it sits. Two forms, both static-shaped:
 
-- **The identity value** (the edge sweep, `sweep._accumulate_into`, for floating
-  values): what a dead connection sends is replaced by its monoid's identity,
-  so reducing it changes nothing. Its target index is left as it is; a dead
-  slot's stale target is a valid unit id.
-- **The null slot** (everywhere else, and for integer or boolean values, which
-  have no infinity to be the identity of a max or a min): the target index is
-  redirected to `num_units` (or the bucket capacity), out of range for
-  `segment_reduce` with `mode=FILL_OR_DROP`.
+- **The null slot**: the target index is redirected to `num_units` (or the
+  bucket capacity), out of range for `segment_reduce` with
+  `mode=FILL_OR_DROP`. The form used everywhere but the case below.
+- **The identity value** (the edge sweep, `sweep._accumulate_into`, compiled for
+  the CPU, for floating values): what a dead connection sends is replaced by
+  its monoid's identity, so reducing it changes nothing. Its target index is
+  left as it is; a dead slot's stale target is a valid unit id. Integer and
+  boolean values have no infinity to be the identity of a max or a min and
+  keep the null slot.
 
 **Never** a boolean-masked gather that changes shape.
 
-The identity form was added 2026-11-24 (owner): a select on the values fuses
-into the map on every backend, where a select on the indices is a separate
-operation on the CPU (`benchmarks/results/policy_count.md`).
+`sweep.silences_dead_by_value` chooses (owner, 2026-11-24: the lowering may
+depend on the device). On the CPU the identity saves one operation per bucket
+and pass. On a GPU it must not be used: the writes are real, a never-used
+slot's target is unit 0, and the scatter serializes on that one address
+(`benchmarks/results/policy_count.md`).
 
 - *Why:* a shape-changing gather would make the step non-jit-stable and break
   donation; the null-slot keeps everything static-shaped.

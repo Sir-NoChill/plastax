@@ -166,3 +166,31 @@ Full step, one policy, after both:
 
 The deep CPU figure is the minimum of three runs of 30 steps (2.26, 2.27, 2.29); the
 machine's load average was 15 while these were taken, and one run in four read 4.25.
+
+## A network that prunes and grows: the dead-connection change is a regression on the GPU
+
+`examples/benchmarks/churn_probe.py`, 2026-11-24, GTX 1660 SUPER: three layers of 16,384
+units, 5.4M live connections, about 64 pruned and 64 grown per bucket per step. "Before"
+is `a344765` (the null-slot index); "after" is `e5ba6eb` (a dead connection sends its
+monoid's identity and keeps its target index). ms per step:
+
+| Dead slots | Step | Before | After |
+|---|---|---|---|
+| 1.5M per bucket (headroom 0.05, capacity 4.2M) | forward | 0.67 | 6.75 |
+| | forward + prune | 0.97 | 5.49 |
+| | forward + add | 9.27 | 12.15 |
+| | full churn | 7.80 | 12.92 |
+| 5.7M per bucket (headroom 1.0, capacity 8.4M) | forward | 0.88 | 20.24 |
+| | forward + prune | 1.48 | 18.75 |
+| | forward + add | 16.04 | 31.82 |
+| | full churn | 14.00 | 31.34 |
+
+The forward pass is 10 times slower with 1.5M dead slots in a bucket and 23 times slower
+with 5.7M. The run was stopped before its CPU half, so there is no CPU figure.
+
+The likely cause, not isolated by a further run: with the null-slot index a dead
+connection's write is out of range and is dropped. With the identity it is a real
+scatter-add of zero to the slot's stale target, and a slot that never held a connection
+has target 0, so millions of writes land on one unit. The builder's notes record the same
+effect from long runs of atomic adds at one address. The dense benchmark above could not
+show this: it has no dead slots but the spare ones.

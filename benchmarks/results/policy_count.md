@@ -251,3 +251,28 @@ network's forward pass on the GPU is 0.68 ms (0.67 before any of this) and the d
 Not done: giving never-used slots spread targets when a network is built, which would
 remove the one case where the identity loses on the CPU. The churn probe did not finish on
 the CPU in nine minutes at 0.54M connections, so there is no CPU figure for it.
+
+## The churn probe on the CPU, small sizes
+
+`examples/benchmarks/churn_probe.py`, 5 steps, with the dead-connection form forced each
+way. One run each; the first two rows overlapped another job on the CPU. ms per step:
+
+| Network | Step | By index (null slot) | By value (identity) |
+|---|---|---|---|
+| 60k connections, width 1024, headroom 0.05 | forward | 0.134 | 0.112 |
+| | forward + prune | 0.239 | 0.119 |
+| 60k connections, width 1024, headroom 1.0 | forward | 0.238 | 0.379 |
+| | forward + prune | 0.248 | 0.327 |
+| 200k connections, width 2048, headroom 0.05 | forward | 0.292 | 0.545 |
+| | forward + prune | 0.358 | 0.498 |
+| 200k connections, width 2048, headroom 1.0 | forward | 0.757 | 0.831 |
+| | forward + prune | 0.586 | 1.172 |
+
+By value is faster in the smallest network with little dead space and slower in the other
+three, by up to a factor of two. The probe's buckets are rounded to a power of two, so
+they hold many slots that never held a connection, all with target 0: the one-address
+effect measured above, on the CPU. The dense benchmark, where by value wins on the CPU,
+has almost no dead slots.
+
+So the choice now in the code (by value on the CPU) is right for a dense network and wrong
+for a network with much dead space, which is the kind plastax is for.

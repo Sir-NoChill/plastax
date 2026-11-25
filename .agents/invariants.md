@@ -50,27 +50,22 @@ mask; there is no maintained counter.
   slots default `DEAD=True` (`_types.py:120`). `tests/test_update_prune.py`
   checks derived counts after pruning.
 
-### 4. Dead slots never change a shape
+### 4. Dead slots via the null-slot trick
 
-A dead connection is silenced where it sits. Two forms, both static-shaped:
+A dead connection is silenced where it sits, by its index:
 
-- **The null slot**: the target index is redirected to `num_units` (or the
-  bucket capacity), out of range for `segment_reduce` with
-  `mode=FILL_OR_DROP`. The form used everywhere but the case below.
-- **The identity value** (the edge sweep, `sweep._accumulate_into`, compiled for
-  the CPU, for floating values): what a dead connection sends is replaced by
-  its monoid's identity, so reducing it changes nothing. Its target index is
-  left as it is; a dead slot's stale target is a valid unit id. Integer and
-  boolean values have no infinity to be the identity of a max or a min and
-  keep the null slot.
+- the target index is redirected to `num_units` (or the bucket capacity), out
+  of range for `segment_reduce` with `mode=FILL_OR_DROP`, and the write is
+  dropped.
 
 **Never** a boolean-masked gather that changes shape.
 
-`sweep.silences_dead_by_value` chooses (owner, 2026-11-24: the lowering may
-depend on the device). On the CPU the identity saves one operation per bucket
-and pass. On a GPU it must not be used: the writes are real, a never-used
-slot's target is unit 0, and the scatter serializes on that one address
-(`benchmarks/results/policy_count.md`).
+Sending the monoid's identity to the slot's own target in place of moving the
+index was tried on 2026-11-24 and taken out the same day. It saves one
+operation per bucket on the CPU in a network with no dead space, and is slower
+on both devices wherever there is dead space: a slot that never held a
+connection has target 0, and a scatter serializes on one address
+(`benchmarks/results/policy_count.md`, card `dead-slot-targets`).
 
 - *Why:* a shape-changing gather would make the step non-jit-stable and break
   donation; the null-slot keeps everything static-shaped.

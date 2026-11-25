@@ -121,28 +121,6 @@ def identity_accumulator(combine: MonoidTree, num_units: int) -> Any:
     )
 
 
-def silences_dead_by_value() -> bool:
-    """Whether a dead connection is silenced by its value or by its index.
-
-    Both give the same sums. Which is faster depends on what the step is
-    compiled for (`benchmarks/results/policy_count.md`):
-
-    - On the CPU nothing fuses into a scatter. Redirecting the index is an
-      operation of its own; replacing the value joins the fusion that computes
-      it. By value: one operation fewer per bucket and pass.
-    - On a GPU the index select is fused into the scatter either way, and a
-      write that is out of range is dropped for free, while an identity is a
-      real write to the slot's stale target. A slot that never held a
-      connection has target 0, so every such write lands on one unit and the
-      scatter serializes on it: ten times slower with 1.5M dead slots in a
-      bucket. By index.
-
-    Returns:
-        True when the step is compiled for the CPU.
-    """
-    return jax.default_backend() == "cpu"
-
-
 def _accumulate_into[GS](
     map_fn: Callable[[UnitView, UnitIdx, UnitIdx, ConnView, ConnIdx, GS], Any],
     combine: MonoidTree,
@@ -196,40 +174,31 @@ def _accumulate_into[GS](
                 u_view, UnitIdx(target), UnitIdx(other), c_view, ConnIdx(cid), g
             )
 
-        by_value = silences_dead_by_value()
         for span in ((0, target_id.shape[0]),) if spans is None else spans:
             targets = cut(target_id, span)
             per_edge_acc = jax.vmap(per_edge)(
                 targets, cut(other_id, span), jnp.arange(*span)
             )
 
-            # A dead conn changes nothing, with no shape-changing masked
-            # gather, in one of two forms (see `silences_dead_by_value`):
-            # its value is replaced by the monoid's identity, or its target
-            # is pushed one past the end and segment_reduce drops it (the
-            # null-slot trick).
-            dead_span = cut(dead, span)
+            # Null-slot trick: a dead conn's target is pushed to num_units (one
+            # past the end), so segment_reduce's FILL_OR_DROP mode drops its
+            # contribution instead of a shape-changing masked gather. A
+            # dropped write costs nothing. Sending the monoid's identity to
+            # the slot's own target was tried and is slower wherever there is
+            # dead space: a slot that never held a connection has target 0,
+            # and a scatter serializes on one address
+            # (benchmarks/results/policy_count.md).
+            null_target_id = jnp.where(cut(dead, span), num_units, targets)
 
             def combine_leaf(
                 monoid: Monoid[Any],
                 prev: jax.Array,
                 data: jax.Array,
-                targets: jax.Array = targets,
-                dead_span: jax.Array = dead_span,
+                null_target_id: jax.Array = null_target_id,
             ) -> jax.Array:
-                if by_value and jnp.issubdtype(data.dtype, jnp.floating):
-                    silent = dead_span.reshape(dead_span.shape + (1,) * (data.ndim - 1))
-                    data = jnp.where(silent, monoid.identity_for(data.dtype), data)
-                    into = targets
-                else:
-                    # An integer or boolean value has no infinity to be the
-                    # identity of a max or a min, so here the index is moved:
-                    # a dead conn's target is pushed one past the end and
-                    # segment_reduce drops it.
-                    into = jnp.where(dead_span, num_units, targets)
                 bucket_reduced = monoid.segment_reduce(
                     data,
-                    into,
+                    null_target_id,
                     num_units,
                     indices_are_sorted=indices_are_sorted,
                 )

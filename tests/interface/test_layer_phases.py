@@ -1260,31 +1260,3 @@ def test_a_dead_connection_adds_nothing_to_the_unit_it_pointed_at() -> None:
         rtol=1e-5,
         atol=1e-6,
     )
-
-
-def test_a_dead_connection_is_silenced_the_same_by_value_and_by_index(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The two forms `sweep.silences_dead_by_value` chooses between give one state."""
-    import plastax.sweep as sweep
-
-    states = []
-    for by_value in (True, False):
-        monkeypatch.setattr(sweep, "silences_dead_by_value", lambda b=by_value: b)
-        net = toy()  # prunes connections of its middle layer as it trains
-        built = Built(net)
-        step = px.make_step(net, built.static)
-        for _ in range(6):
-            built.state = step(
-                built.state, px.StepInputs(inputs=X, targets=TARGET)
-            ).state
-        states.append(built.state)
-
-    by_value_state, by_index_state = states
-    middle = built.layout.conn_runs[built.table.conn_paths.index(("middle", "weight"))]
-    assert np.asarray(by_value_state.conns[middle[0].bucket]["dead"]).any()
-    for name, column in by_value_state.units.items():
-        np.testing.assert_array_equal(column, by_index_state.units[name], err_msg=name)
-    for bucket, other in zip(by_value_state.conns, by_index_state.conns, strict=True):
-        for name, column in bucket.items():
-            np.testing.assert_array_equal(column, other[name], err_msg=name)

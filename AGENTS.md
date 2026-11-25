@@ -55,12 +55,9 @@ These are design decisions already made. Violating one is a failed change
    events are bucket growth (`state.grow_bucket`) and level reassignment
    (`topo.resort`) — both host-side, both producing a new `NetworkStatic`.
 3. **Live counts are derived** from tombstone (`DEAD`) masks, never stored.
-4. **Dead slots never change a shape.** A dead connection is silenced in place:
-   its index is redirected to `num_units` / bucket capacity so `segment_reduce`
-   with `FILL_OR_DROP` drops it (the null-slot trick), or, in the edge sweep
-   compiled for the CPU, it sends its monoid's identity
-   (`sweep.silences_dead_by_value`). Never a boolean-masked gather that
-   changes shape.
+4. **Dead slots via the null-slot trick** (redirect index to `num_units` /
+   bucket capacity so `segment_reduce` with `FILL_OR_DROP` drops it). Never a
+   boolean-masked gather that changes shape.
 5. **The step is shape-preserving on the state pytree** so every leaf donates;
    the "donated buffers were not usable" warning is promoted to a **hard error**
    in CI (`pyproject.toml` filterwarnings).
@@ -181,12 +178,10 @@ operations left in a compiled step and lists what each fusion contains.
   saves is large (a policy that applies to one layer's run of a shared bucket),
   not to skip a cheap elementwise function. Applying units over the runs of one
   level in place of a mask made a deep network 23 to 42% slower.
-- **Masking a scatter: by index on the GPU, by value on the CPU.** On the CPU
-  a select on the indices is an operation of its own and a select on the
-  values joins the fusion that computes them, so sending an identity is one
-  operation fewer. On the GPU the index select is fused into the scatter
-  anyway and an out-of-range write is dropped for free, while an identity is a
-  real write.
+- **Mask a scatter by its indices, not its values.** An out-of-range write is
+  dropped for free; an identity value is a real write. Sending identities saves
+  one operation per bucket on the CPU in a dense network and loses, on both
+  devices, as soon as there is dead space (card `dead-slot-targets`).
 - **Never send many scatter writes to one address.** A GPU scatter-add
   serializes on a shared target: 1.5M dead slots all adding zero to unit 0 made
   the forward pass ten times slower, and spreading the same writes over the

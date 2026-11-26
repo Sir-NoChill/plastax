@@ -18,13 +18,13 @@ plastax is layered. Lower layers never import upper ones.
    builder.py           step.py      (assemble + jit + donate + shard_map)
       │                   │
       └───────┬───────────┤
-              │        phases.py      (traits ──▶ ordered pure phases; elision)
+              │        phases.py      (declared policies ──▶ ordered pure phases; elision)
               │           │
    topology.py│        sweep.py       (gather→vmap map→segment_reduce→apply)
    shard.py   │        topo.py        (levels, resort, capacity)
    (leaves)   │           │
               └───────────┤
-                     traits.py        (Network base + policy Protocols)
+            network.py, policies/     (Network base; policy Protocols and pairs)
                         │
         views.py ── state.py ── monoid.py
                         │
@@ -39,8 +39,8 @@ plastax is layered. Lower layers never import upper ones.
   `topo.capacity_policy` via a *local* import to break a cycle —
   `state.py:161`; keep it local).
 - **`sweep.py`** is the integration point: it consumes `_types`, `state`,
-  `views`, `monoid`, and the `ForwardPass`/`BackwardPass` Protocols from
-  `traits`.
+  `views`, `monoid`, and the `ForwardConnPolicy`/`BackwardConnPolicy` Protocols from
+  `plastax.policies`.
 - **`topology.py`** and **`shard.py`** are pure host-side (numpy) leaves — no
   other plastax imports.
 
@@ -126,7 +126,7 @@ Accumulator pytree structure must exactly match the `MonoidTree` (`combine`) —
 
 ## 5. Trait declaration → phase assembly → jitted step
 
-### Declaration (`traits.py`)
+### Declaration (`network.py`, `policies/`)
 
 A `Network[GS]` subclass declares its algorithm as **class attributes holding
 policy instances** — no methods to override:
@@ -142,8 +142,8 @@ class Net(px.Network[None]):
 ```
 <!-- fmt: on -->
 
-`__init_subclass__` (`traits.py:362`) runs `_validate_traits` **once at
-class-definition time**: `forward_pass` must be present; every configured slot
+`__init_subclass__` (`network.py`) runs `_validate_traits` **once at
+class-definition time**: `forward` must be present; every configured slot
 is checked against its `@runtime_checkable` Protocol (method-name presence, not
 signatures); `combine` MonoidTrees and extra field names are validated (no
 collision with reserved builtin columns).
@@ -152,27 +152,27 @@ The policy Protocols:
 
 | Protocol | Key methods | Accumulates into |
 |---|---|---|
-| `ForwardPass[Acc,GS]` | `map(u,dst,src,c,cid,g)→Acc`, `apply(u,i,g,acc)→UnitWrite`; attr `combine:MonoidTree` | destination unit |
-| `BackwardPass[Acc,GS]` | same shape | source unit |
-| `Loss[GS]` | `calculate_loss(u,outputs,targets,g)→(scalar, seed)`; attr `seed_field:UnitField` | the seed field, at the output units |
-| `UpdateUnit[GS]` | `update(u,i,g)→UnitWrite` | every live unit |
+| `ForwardConnPolicy[Acc,GS]` + `ForwardUnitPolicy[Acc,GS]` (the pair `Forward(conn=, unit=)`) | conn: `map(u,dst,src,c,cid,g)→Acc`; unit: `apply(u,i,g,acc)→UnitWrite`, attr `combine:MonoidTree` | destination unit |
+| `BackwardConnPolicy[Acc,GS]` + `BackwardUnitPolicy[Acc,GS]` (`Backward(conn=, unit=)`) | conn: `map(u,src,dst,c,cid,g)→Acc`; unit: as forward | source unit |
+| `LossPolicy[GS]` | `calculate_loss(u,outputs,targets,g)→(scalar, seed)`; attr `seed_field:UnitField` | the seed field, at the output units |
+| `UpdateUnitPolicy[GS]` | `update(u,i,g)→UnitWrite` | every live unit |
 | `UpdateConnPolicy[Total,GS]` | `contribution(u,dst,src,c,cid,g)→Total`, `step(c,cid,g,total)→ConnWrite`; attr `combine:MonoidTree` (`sum_`) | the weight (one `step` per weight, from the combined uses) |
-| `PruneUnit[GS]` | `predicate(u,i,g)→Bool` | permanently prunes live non-I/O units; kills their edges |
-| `PruneConn[GS]` | `predicate(u,c,cid,g)→Bool` | tombstones edges |
-| `AddUnit[GS]` | `spawn(u,parent,g)→(Bool, Int32 offset)`, `init(u,child,parent,g)→UnitWrite` | places children in the lowest free unit slots |
-| `ScoreAddConn[GS]` | `score(u,src,dst,g)→Float`, `init(u,src,dst,g)→ConnWrite`; optional `importance(u,i,g)→Float` (shortlists) | grows edges (scored pairs) |
-| `ProposeAddConn[GS]` | attr `proposals_per_proposer:int`; `propose(...)→(src,dst,score)` per `proposer`, `init(...)→ConnWrite` | grows edges (proposals) |
-| `ResetGlobal[GS]` | `reset(g)→GS` | globals, between episodes |
+| `PruneUnitPolicy[GS]` | `predicate(u,i,g)→Bool` | permanently prunes live non-I/O units; kills their edges |
+| `PruneConnPolicy[GS]` | `predicate(u,c,cid,g)→Bool` | tombstones edges |
+| `AddUnitPolicy[GS]` | `spawn(u,parent,g)→(Bool, Int32 offset)`, `init(u,child,parent,g)→UnitWrite` | places children in the lowest free unit slots |
+| `ScoreAddConnPolicy[GS]` | `score(u,src,dst,g)→Float`, `init(u,src,dst,g)→ConnWrite`; optional `importance(u,i,g)→Float` (shortlists) | grows edges (scored pairs) |
+| `ProposeAddConnPolicy[GS]` | attr `proposals_per_proposer:int`; `propose(...)→(src,dst,score)` per `proposer`, `init(...)→ConnWrite` | grows edges (proposals) |
+| `ResetGlobalPolicy[GS]` | `reset(g)→GS` | globals, between episodes |
 
 Both rule kinds carry the §10 knobs *structurally* (via `getattr`, validated
 in `_validate_traits`): `selection` / `max_new_per_level` / `max_new_per_step`
 / `threshold(g)`, the window (`max_level_gap`, `direction`,
 `allow_self_loops`), `dedupe_live` / `dedupe_step` (both default False),
-`trigger` and `on_overflow`. A `ScoreAddConn` also picks `candidates`
+`trigger` and `on_overflow`. A `ScoreAddConnPolicy` also picks `candidates`
 (`exhaustive`, `shortlist`, `shortlist_per_level`; the shortlists take
-`shortlist_size` + `importance`). `add_conn` must satisfy exactly one of the
+`shortlist_size` + `importance`). `grow.conn` must satisfy exactly one of the
 two Protocols; `predicate_add_conn` adapts a boolean predicate to a
-`ScoreAddConn`. Growth reports `grown` and `overflow` on the state, and
+`ScoreAddConnPolicy`. Growth reports `grown` and `overflow` on the state, and
 `Network.structural_interval` gates unit addition and growth to every n-th
 step; unit and connection pruning run every step, as in plastax-cpp.
 
@@ -181,14 +181,14 @@ count and adds the `PRUNED` column (free slots marked); `_apply_masked`, the
 fused prune's forwarded fields and growth's candidate validity skip any slot
 `state.live_unit_mask` excludes. Inputs and outputs are built units and never
 pruned, so the loss has no mask.
-`Network.prune_unit` (requires the capacity) prunes for good: the selected
+`prune.unit` (requires `Network.unit_capacity`) prunes for good: the selected
 units are marked `PRUNED`, reset to their column defaults except `LEVEL`, and
 their incident edges are tombstoned in the same phase. It does not set
 `needs_resort` (edge removal keeps the leveling invariant); the next resort's
 `recompute_levels` puts every unit without a live input edge at level 0. It is
 not gated by `structural_interval`, it disables prune fusion, and it is
 refused under Scheme-A sharding (`NotImplementedError`).
-`Network.add_unit` (requires the capacity) runs after `prune_conn`, gated by
+`grow.unit` (requires `Network.unit_capacity`) runs after connection pruning, gated by
 `structural_interval`: every unit live at the phase start whose `spawn` fires
 is a parent, and the k-th parent by ascending id takes the k-th lowest
 `PRUNED` slot (ids pruned earlier in the step included); a parent past the
@@ -211,13 +211,13 @@ gradient seed dL/d(output). The framework writes the seed into the policy's
 declared `seed_field` (a float unit column of the network) at the output ids
 and nothing else; the scalar becomes the phase's contribution to
 `StepResult.loss` (the batch mean when batched). Because one call sees every
-output, losses that couple the outputs are expressible; `SoftmaxCrossEntropyLoss`
-ships in `traits.py` (max-subtracted log-sum-exp, operation-for-operation the
+output, losses that couple the outputs are expressible; `SoftmaxCrossEntropyLossPolicy`
+ships in `plastax.policies` (max-subtracted log-sum-exp, operation-for-operation the
 same float32 arithmetic as plastax-cpp's, pinned by the `loss_v1` goldens).
 
 The backward accumulator is **read-only** to every policy: it exists only as
 the value the backward walk carries, and reaches a rule as
-`BackwardPass.apply`'s `acc` argument. The loss cannot write it; a backward
+`BackwardUnitPolicy.apply`'s `acc` argument. The loss cannot write it; a backward
 pass picks the seed up from the seed field instead (the output level's own
 `acc` is the identity, since no edge sources from the deepest level). In
 plastax-cpp the same contract holds: `CalculateLoss` returns the scalar
@@ -227,21 +227,21 @@ seed field, which is how that library hands the seed to the backward pass.
 
 ### Assembly (`phases.py`)
 
-`build_phases(net, static, *, overflow_sink)` (`phases.py:64`) emits an ordered
+`build_phases(net, static, *, overflow_sink, prune_fusion, growth, remainder_sink)` (`phases.py`) emits an ordered
 tuple of pure `state → (state, loss_contribution)` phase functions in the
 **fixed order**:
 
 ```
-forward → loss → backward → update_unit → update_conn → prune_unit → prune_conn → add_unit → add_conn → reset_global
+forward → loss → backward → update units → update connections → prune units → prune connections → add units → add connections → reset_global
 ```
 
-Each phase is appended **iff its trait slot is not `None`** (forward is
+Each phase is appended **iff its policy is not `None`** (forward is
 unconditional). This is **phase elision** (invariant #1): an absent phase means
 no equations in the jaxpr, verified by `test_phases_elision.py`. Forward and
 backward branch on `net.propagation` (single flat sweep for PIPELINE; a
 per-bucket level walk for TOPOLOGICAL). `build_add_conn_phase` is the most
-complex: trigger → candidates (a `ProposeAddConn`'s proposals, or a
-`ScoreAddConn`'s scored pairs from the exhaustive or shortlisted grid) →
+complex: trigger → candidates (a `ProposeAddConnPolicy`'s proposals, or a
+`ScoreAddConnPolicy`'s scored pairs from the exhaustive or shortlisted grid) →
 validity window → the opt-in dedupe stages (`dedupe_live`, `dedupe_step`) →
 per-source-level selection in the total candidate order (`total_order`: one
 four-key comparison sort, or on a GPU above `RADIX_TOTAL_ORDER_MIN` candidates
@@ -282,7 +282,7 @@ batch, accumulated in a `fori_loop` in O(capacity) memory, and `step` is
 called once; a total that is not floating is refused);
 and **structural** (prune_unit, prune_conn, add_unit, add_conn, reset) run once on
 `reduce_batch_units`'s result. How each unit column reduces is the net's
-`batch_reduction` policy (`traits.BatchReduction`: MEAN, SUM, FIRST or
+`batch_reduction` policy (`policies.BatchReductionPolicy`: MEAN, SUM, FIRST or
 NOT_BATCHED per column; `FieldReductions`, or `MeanFloatFirstRest` for the mean
 of floats and sample 0 of the rest). It is mandatory for a batched step (no
 implicit average): `make_step` rejects a net without one, and the first trace
@@ -420,10 +420,10 @@ Use this table first. The overwhelmingly common case is the top row.
 | I want to add… | Touch | Do NOT touch | Notes |
 |---|---|---|---|
 | A **learning rule / plasticity algorithm** (Hebbian, a new forward/backward, a loss, a prune or grow policy) | A **new policy class** implementing an existing Protocol, in an example or a user module | Any framework module | Assign it as a class attribute on a `Network` subclass; validation is automatic. This needs **no core change**. Use the `plastax-algorithm-scaffold` skill. |
-| A **new optimizer** | `optim/_<name>.py` + register in `optim/__init__.py` | `traits.py`, `phases.py`, `step.py` | Implement the `Optimizer` bundle: `conn_fields` (`opt/…` columns, default 0), `unit_fields`, `needs_step_counter`, `update()`. Subclass `GradientContribution` and write the `step`. See §7. |
+| A **new optimizer** | `optim/_<name>.py` + register in `optim/__init__.py` | `network.py`, `phases.py`, `step.py` | Implement the `Optimizer` bundle: `conn_fields` (`opt/…` columns, default 0), `unit_fields`, `needs_step_counter`, `update()`. Subclass `GradientContribution` and write the `step`. See §7. |
 | A **new topology generator** | `topology.py` | `builder.py`, `state.py` | Return a `Block` (`num_units` + `edges(key, offset_in, offset_out)→EdgeSet`). Host-side numpy only; sets *initial* weights only. |
 | A **new named monoid** | `monoid.py` (`_Named`, the four reducer/identity/pairwise/collective tables) | anything arena-aware | Keep it pure algebra. Do not un-guard the generic `(op, identity)` path without real lowering. |
-| A **new phase category** (beyond the ten slots) | `traits.py` (Protocol + slot) **then** `phases.py` (`_build_<name>_phase` + wire into `build_phases`, deciding order) **then** likely `sweep.py` helpers | `step.py`, `topo.py` | Rare. `step.py`/`topo.py` are generic over the phase list. |
+| A **new phase category** (beyond the ten slots) | `policies/` (Protocol) and `network.py` (slot) **then** `phases.py` (`_build_<name>_phase` + wire into `build_phases`, deciding order) **then** likely `sweep.py` helpers | `step.py`, `topo.py` | Rare. `step.py`/`topo.py` are generic over the phase list. |
 | A **new propagation/scheduling strategy** (neither pipeline-flat nor topological-level-walk) | `phases.py` forward/backward branch, `_types.Propagation`, `topo.py` bucket-count derivation | — | Rare and invasive. |
 | **Arena layout** change (a new built-in column, bucket shape) | `state.py` (+ `_types.py` for a shared column) | `sweep.py` algorithm logic | A `NetworkStatic` field change is a retrace/cache-key change. |
 | A **new accessor space** | `views.py` | — | Keep views pure and dict-backed; do not pytree-register write records. |
@@ -510,7 +510,7 @@ a run-command line in the docstring. Each demonstrates **one conceptual point**
 stated up front (e.g. "SET and RigL differ in exactly one expression"; "a
 convnet is just a different topology"). Reuse existing trait definitions
 (`SigmoidForward`/`SigmoidBackward`/`MSELoss`/`GradPreAct`/`LossGrad` live in
-`mlp_xor.py`). An example must use only **public** traits — if it needs an
+`mlp_xor.py`). An example must use only **public** policies — if it needs an
 internal API, that is a signal the public surface is missing something. Cross-
 reference the C++ oracle file when porting.
 

@@ -44,8 +44,8 @@ project's own docs win over any generic default here: `.agents/invariants.md`,
   resort"? No segment reduction may pass `indices_are_sorted=True`: bucket order
   (source-major after build/resort) is a performance layout, not a contract.
 - **Phase order assumptions:** does new code rely on a read that the fixed phase
-  order (forward → loss → backward → update_unit → update_conn → prune_unit →
-  prune_conn → add_unit → add_conn → reset_global) actually guarantees? (e.g.
+  order (forward → loss → backward → update units → update connections → prune
+  units → prune connections → add units → add connections → reset_global) actually guarantees? (e.g.
   an update reading a grad the backward pass writes.)
 - **Growth veto:** is `-inf` (any non-finite score) still treated as a hard
   veto (never grown), distinct from a low finite score?

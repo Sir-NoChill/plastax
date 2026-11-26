@@ -50,7 +50,7 @@ Determine what you are reviewing, in order of preference:
 
 Read the diff **and** enough surrounding code to judge it — for plastax that
 means: the module's own docstring (each states its "add here / not here"
-contract), the Protocol in `traits.py` if a policy changed, and the matching
+contract), the Protocol in `plastax/policies/` if a policy changed, and the matching
 test file. Load the project's conventions: [`AGENTS.md`](../../../AGENTS.md),
 [`.agents/invariants.md`](../../invariants.md),
 [`.agents/architecture.md`](../../architecture.md), `docs/development/tooling.md`,

@@ -43,8 +43,8 @@ group, ordered roughly by how fundamental they are.
   its map is `WEIGHT * u[F, other]` and its combine is `sum_`, so its
   accumulation is a sparse matrix product (the CSR layout).
 - **Parallel edge** — two live connections with the same `(src, dst)`, each
-  contributing independently. Either growth rule (`ScoreAddConn`,
-  `ProposeAddConn`) creates them unless it sets `dedupe_live = True` (and
+  contributing independently. Either growth rule (`ScoreAddConnPolicy`,
+  `ProposeAddConnPolicy`) creates them unless it sets `dedupe_live = True` (and
   `dedupe_step = True` against within-step repeats); both default False.
 
 ## State & compilation
@@ -63,14 +63,16 @@ group, ordered roughly by how fundamental they are.
 
 ## The step pipeline
 
-- **Trait** — a declared policy slot on a `Network` subclass (`forward_pass`,
-  `loss`, `backward_pass`, `update_unit`, `update_conn`, `prune_unit`,
-  `prune_conn`, `add_unit`, `add_conn`, `reset_global`). Left `None` ⇒ elided.
+- **Trait** — a declared policy slot on a `Network` subclass (`forward`,
+  `backward`, `loss`, `optimizer`, `update`, `prune`, `grow`, `reset_global`;
+  `forward`, `backward`, `update`, `prune` and `grow` are pairs with a `conn` and
+  a `unit` half). Left `None` ⇒ elided.
 - **Policy** — a pure per-element instance implementing a Protocol; assigned to
   a trait slot.
 - **Phase** — a pure `state → (state, loss)` function `build_phases` produces
-  from a present trait. Fixed order: forward → loss → backward → update_unit →
-  update_conn → prune_unit → prune_conn → add_unit → add_conn → reset_global.
+  from a present trait. Fixed order: forward → loss → backward → update units →
+  update connections → prune units → prune connections → add units → add
+  connections → reset_global.
 - **Phase elision** — an absent trait produces no phase and no jaxpr equations
   (Python-level, never `lax.cond`).
 - **`StepInputs` / `StepResult`** — the jit input (`inputs`, optional `targets`)
@@ -94,7 +96,7 @@ group, ordered roughly by how fundamental they are.
   Named only in v1: `sum_`, `prod`, `max_`, `min_`. Generic `(op, identity)`
   raises `UnsupportedMonoidError`.
 - **MonoidTree** — a pytree of monoids matching a struct-valued accumulator ("a
-  product of monoids is a monoid"). A `ForwardPass.combine`.
+  product of monoids is a monoid"). A `ForwardUnitPolicy.combine`.
 - **`collective`** — the cross-shard all-reduce (`psum`/`pmax`/`pmin`) used under
   Scheme-A sharding (`prod` unsupported — no direct JAX collective).
 
@@ -110,21 +112,21 @@ group, ordered roughly by how fundamental they are.
   non-level-preserving change; produces a new `NetworkStatic` → retrace.
 - **`needs_resort`** — a device flag set only by the add_conn phase when it
   commits a non-level-preserving edge; checked host-side by the driver.
-- **Growth rule** — the `add_conn` policy: a `ScoreAddConn` (scores candidate
+- **Growth rule** — the `add_conn` policy: a `ScoreAddConnPolicy` (scores candidate
   pairs from the exhaustive grid or a `shortlist` / `shortlist_per_level`
-  grid) or a `ProposeAddConn` (emits proposals). Both feed one deterministic
+  grid) or a `ProposeAddConnPolicy` (emits proposals). Both feed one deterministic
   pipeline: trigger, validity window (`max_level_gap`, `direction`,
   `allow_self_loops`), the opt-in dedupe stages, per-source-level selection
   in the total candidate order, then the free-slot claim. A non-finite score
   vetoes a candidate.
-- **Proposer** — who emits a `ProposeAddConn`'s proposals: `per_unit` (the
+- **Proposer** — who emits a `ProposeAddConnPolicy`'s proposals: `per_unit` (the
   default; every live unit), `per_connection` (every live connection) or
   `global` (one). Each emits `proposals_per_proposer` (P) per step, each
   proposal with its own keyed `Rng` (`plastax.rng`). Per-unit proposal growth
   is the default for networks with unit addition (candidates scale as
   num_units × P); algorithms that add no units may pick `per_connection`.
-- **Unit lifecycle** — `PruneUnit` prunes live non-I/O units for good (marks
-  them `PRUNED`, tombstones their edges); `AddUnit` spawns children into the
+- **Unit lifecycle** — `PruneUnitPolicy` prunes live non-I/O units for good (marks
+  them `PRUNED`, tombstones their edges); `AddUnitPolicy` spawns children into the
   lowest free unit slots and reports `units_added`, which the
   `on_units_added` growth trigger reads. Both need `Network.unit_capacity`
   and run on a single device only (refused under Scheme-A sharding).

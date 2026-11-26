@@ -16,13 +16,13 @@ pip install "plastax[cuda13]"    # NVIDIA GPU (or [cuda12]); [tpu] for TPU
 ```
 
 v1 scope: pipeline and topological propagation; structural dynamics in place:
-connection growth (`ScoreAddConn` over a candidate grid or shortlist, or
-`ProposeAddConn` from per-unit, per-connection or global proposals, at a cost
-that follows the churn), connection pruning (`PruneConn`), and unit addition
-and pruning (`AddUnit`, `PruneUnit`); named-monoid combines; Scheme-A
+connection growth (`ScoreAddConnPolicy` over a candidate grid or shortlist, or
+`ProposeAddConnPolicy` from per-unit, per-connection or global proposals, at a cost
+that follows the churn), connection pruning (`PruneConnPolicy`), and unit addition
+and pruning (`AddUnitPolicy`, `PruneUnitPolicy`); named-monoid combines; Scheme-A
 multi-device connection sharding; donation-based in-place state.
 
-Per-unit proposal growth (`ProposeAddConn` with its default
+Per-unit proposal growth (`ProposeAddConnPolicy` with its default
 `proposer = "per_unit"`) is the default for networks with unit addition: every
 live unit, a newly spawned one included, proposes `proposals_per_proposer`
 edges per step, so growth scores num_units x P candidates rather than

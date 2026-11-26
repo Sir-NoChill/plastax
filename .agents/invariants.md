@@ -20,7 +20,7 @@ assembles the phase tuple — **never** with `lax.cond` at runtime.
   you declare" model.
 - *Enforced by:* `tests/test_phases_elision.py` compares `build_phases` output
   structure directly (absent phase ⇒ absent function). `phases.build_phases`
-  (`phases.py:64`) appends each phase iff `getattr(net, slot) is not None`.
+  appends each phase iff `getattr(net, slot) is not None`.
 
 ### 2. All shapes static; retrace only on structural change
 
@@ -124,8 +124,8 @@ MLIR emission; densification (dense-bucket → `dot_general` rewrite). Static
 dense-matmul parity is a **non-goal**, not a missing feature.
 
 In scope and *implemented*: `Propagation.PIPELINE` and `TOPOLOGICAL`;
-structural dynamics -- connection growth (`ScoreAddConn`, `ProposeAddConn`)
-and pruning everywhere, unit addition and pruning (`AddUnit`, `PruneUnit`)
+structural dynamics -- connection growth (`ScoreAddConnPolicy`, `ProposeAddConnPolicy`)
+and pruning everywhere, unit addition and pruning (`AddUnitPolicy`, `PruneUnitPolicy`)
 on a single device; named monoids (incl. pytree-of-monoids struct
 accumulators); donation-based in-place state; host driver retrace protocol;
 Scheme-A multi-device sharding.
@@ -166,8 +166,8 @@ These follow from the above but are worth stating for anyone touching `topo`,
   only under Topological), whose flag stays raised for the caller to read.
 - **A `-inf` growth score is a hard veto** — never committed even with free
   slots — distinct from a merely-low finite score. Any non-finite score
-  (NaN, +inf) vetoes too. This holds for a `ScoreAddConn` score and a
-  `ProposeAddConn` proposal's score alike.
+  (NaN, +inf) vetoes too. This holds for a `ScoreAddConnPolicy` score and a
+  `ProposeAddConnPolicy` proposal's score alike.
 - **Duplicates follow `dedupe_live` / `dedupe_step`:** both default False for
   both rule kinds, so growth grows parallel edges (each contributing
   independently) unless a rule opts in. `dedupe_live` vetoes candidates equal
@@ -179,4 +179,4 @@ These follow from the above but are worth stating for anyone touching `topo`,
   candidates on every backend and in plastax-cpp.
 - **Reserved field names** (`from_id`, `to_id`, `dead`, `weight`, `activation`,
   `level`, `pruned`) cannot be reused by `extra_unit_fields`/`extra_conn_fields`; enforced
-  at subclass definition (`traits._validate_field_names`).
+  at subclass definition (`network._validate_field_names`).

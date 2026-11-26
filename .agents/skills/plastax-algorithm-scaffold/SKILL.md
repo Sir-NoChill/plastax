@@ -27,7 +27,7 @@ docs, and commit the repo requires.
 > **A new plasticity algorithm is almost always just a new policy class
 > implementing an existing Protocol, assigned as a class attribute on a
 > `Network` subclass. It touches NO framework module.** You only edit
-> `traits.py`/`phases.py`/`sweep.py` if you need a phase *category* that does
+> `network.py`/`policies/`/`phases.py`/`sweep.py` if you need a phase *category* that does
 > not already exist.
 
 ## Step 0 — Classify the contribution
@@ -40,7 +40,7 @@ Pick the row; it decides everything downstream.
 | An optimizer (sgd/adam-like weight update) | **Optimizer bundle** | `optim/_<name>.py` + `optim/__init__.py` | §B |
 | A layer / connectivity generator | **Topology generator** | `topology.py` | §C |
 | A new reduction for accumulators | **Named monoid** | `monoid.py` | §D |
-| A phase category beyond the ten slots | **New phase** (rare, invasive) | `traits.py` → `phases.py` → maybe `sweep.py` | §E |
+| A phase category beyond the ten slots | **New phase** (rare, invasive) | `policies/` + `network.py` → `phases.py` → maybe `sweep.py` | §E |
 
 Confirm the classification and the commit **scope** (`docs/development/scopes.md`) with the user
 before implementing if there is any ambiguity.
@@ -71,11 +71,13 @@ before implementing if there is any ambiguity.
 
 ## §A — A policy implementing an existing Protocol
 
-Signatures (from `traits.py`; `Acc` is your accumulator type, `GS` the network
+Signatures (from `plastax.policies`; `Acc` is your accumulator type, `GS` the network
 globals type — use `object` if you never read globals):
 
 ```python
-# ForwardPass[Acc, GS]: accumulate over incoming edges into the DESTINATION unit
+# Forward: accumulate over incoming edges into the DESTINATION unit.
+# One object with map, combine and apply is the pair ForwardConnPolicy (map) +
+# ForwardUnitPolicy (combine, apply); or give px.policies.Forward(conn=, unit=).
 class MyForward:
     combine: MonoidTree = px.monoid.sum_  # or a (tuple/dict) product of monoids
 
@@ -83,15 +85,16 @@ class MyForward:
     def apply(self, u, i, g, acc) -> UnitWrite: ...  # finalize unit i from acc
 
 
-# BackwardPass[Acc, GS]: same shape, but accumulates into the SOURCE unit
+# Backward: same shape (BackwardConnPolicy + BackwardUnitPolicy), but accumulates
+# into the SOURCE unit
 class MyBackward:
     combine: MonoidTree = px.monoid.sum_
 
-    def map(self, u, dst, src, c, cid, g) -> Acc: ...
+    def map(self, u, src, dst, c, cid, g) -> Acc: ...
     def apply(self, u, i, g, acc) -> UnitWrite: ...
 
 
-# Loss[GS]: whole-output; the framework writes `seed` into seed_field at the outputs
+# LossPolicy[GS]: whole-output; the framework writes `seed` into seed_field at the outputs
 class MyLoss:
     seed_field = LossGrad  # a float unit column declared in extra_unit_fields
 
@@ -100,10 +103,10 @@ class MyLoss:
     ) -> tuple[Float[Array, ""], Float[Array, " n"]]: ...
 
     # read outputs with u.gather(px.ACTIVATION, outputs); return (loss, seed)
-    # built-in: px.SoftmaxCrossEntropyLoss(seed_field)
+    # built-in: px.policies.SoftmaxCrossEntropyLossPolicy(seed_field)
 
 
-# UpdateUnit[GS]: per-unit state update (every live unit, after backward)
+# UpdateUnitPolicy[GS]: per-unit state update (every live unit, after backward)
 class MyUnitUpdate:
     def update(self, u, i, g) -> UnitWrite: ...
 
@@ -121,12 +124,12 @@ class MyUpdate:
     ) -> ConnWrite: ...  # once per weight, from the combined total; reads no units
 
 
-# PruneConn[GS]: tombstone by predicate
+# PruneConnPolicy[GS]: tombstone by predicate
 class MyPrune:
     def predicate(self, u, c, cid, g) -> Bool[Array, ""]: ...  # True ⇒ prune this edge
 
 
-# PruneUnit[GS]: permanent unit pruning (needs Network.unit_capacity)
+# PruneUnitPolicy[GS]: permanent unit pruning (needs Network.unit_capacity)
 class MyUnitPrune:
     def predicate(
         self, u, i, g
@@ -135,7 +138,7 @@ class MyUnitPrune:
     # the unit is marked PRUNED and its incident edges are tombstoned
 
 
-# AddUnit[GS]: spawn children into free unit slots (needs Network.unit_capacity)
+# AddUnitPolicy[GS]: spawn children into free unit slots (needs Network.unit_capacity)
 class MySpawn:
     def spawn(self, u, parent, g) -> tuple[Bool[Array, ""], Int32[Array, ""]]: ...
     #   (fires?, child level offset from the parent); the k-th parent by id takes
@@ -145,7 +148,7 @@ class MySpawn:
     # the child has no edges until growth adds them (trigger="on_units_added")
 
 
-# ScoreAddConn[GS]: growth from scored candidate pairs
+# ScoreAddConnPolicy[GS]: growth from scored candidate pairs
 class MyGrow:
     max_new_per_level: int = ...  # per source level per step (omit for selection="all")
 
@@ -162,7 +165,7 @@ class MyGrow:
     # a boolean rule: px.predicate_add_conn(should_add, init, **knobs)
 
 
-# ProposeAddConn[GS]: growth from sampled proposals (cost follows the churn)
+# ProposeAddConnPolicy[GS]: growth from sampled proposals (cost follows the churn)
 class MyProposeGrow:
     max_new_per_level: int = ...  # grown per source level per step, at most
     proposals_per_proposer: int = ...
@@ -186,16 +189,16 @@ class MyProposeGrow:
 #   dedupe_step = False (first of equal candidates in the step)
 #   trigger = "every_step" | ("every", n) | "on_units_added" | "when" (def when(self, g))
 #   on_overflow = "flag" | "error"
-# Network.structural_interval = n runs add_unit + growth on every n-th step only
-# (prune_unit and prune_conn run every step).
+# Network.structural_interval = n runs unit addition + growth on every n-th step only
+# (unit and connection pruning run every step).
 
-# Linear passes (optional): a ForwardPass whose map is exactly
-#   c[WEIGHT, cid] * u[F, src]  (BackwardPass: ... * u[F, dst]) with combine
-#   = px.monoid.sum_ may declare `linear_input = F`; batched steps can then
+# Linear passes (optional): a ForwardConnPolicy whose map is exactly
+#   c[WEIGHT, cid] * u[F, src]  (BackwardConnPolicy: ... * u[F, dst]), with the
+#   unit half's combine = px.monoid.sum_, may declare `linear_input = F`; batched steps can then
 #   run it through the CSR layout (cuSPARSE). The declaration is trusted.
 
 
-# ResetGlobal[GS]
+# ResetGlobalPolicy[GS]
 class MyReset:
     def reset(self, g) -> GS: ...
 ```
@@ -220,19 +223,20 @@ required method or a reserved-name collision fails immediately.
 
 Direction & ordering facts to get right:
 - Forward `map` accumulates into `dst`; backward `map` accumulates into `src`.
-  Both `map` signatures are `(u, dst, src, c, cid, g)`.
-- Phase order is fixed: forward → loss → backward → update_unit → update_conn →
-  prune_unit → prune_conn → add_unit → add_conn → reset_global. So an
-  `contribution` can read what `backward` wrote (e.g. `grad_pre_act`),
-  `prune_conn` sees `update_conn`'s fresh weights, and growth sees the units
-  `add_unit` spawned in the same step.
+  The forward signature is `(u, dst, src, c, cid, g)` and the backward one is
+  `(u, src, dst, c, cid, g)`: the first unit id is always the accumulator target.
+- Phase order is fixed: forward → loss → backward → update units → update
+  connections → prune units → prune connections → add units → add connections →
+  reset_global. So an update's `contribution` can read what `backward` wrote
+  (e.g. `grad_pre_act`), connection pruning sees the update's fresh weights, and
+  growth sees the units unit addition spawned in the same step.
 - The connection update is one pass: `contribution` for every connection, the
   contributions reduced per weight by `combine`, then `step` once per weight.
   `step` reads no units, so whatever it needs from a unit is returned by
   `contribution` or kept as a field of the connection. Under a batched step the
   totals are averaged over the batch and `step` is called once, so a total must
   be floating.
-- A `-inf` (any non-finite) `ScoreAddConn.score` or proposal score is a hard
+- A `-inf` (any non-finite) `ScoreAddConnPolicy.score` or proposal score is a hard
   veto, distinct from a low finite score.
 - Neither rule kind deduplicates by default: set `dedupe_live = True` to never
   regrow a live edge (and `dedupe_step = True` against within-step repeats).
@@ -366,8 +370,8 @@ named monoid.
 ## §E — A new phase category (rare, invasive)
 
 Only when the algorithm needs a phase that is not one of the ten. In order:
-1. `traits.py`: add a `@runtime_checkable` Protocol + an optional `Network`
-   class attribute; extend `_validate_traits`.
+1. `policies/`: add a `@runtime_checkable` Protocol; `network.py`: add an optional
+   `Network` class attribute and extend `_validate_traits`.
 2. `phases.py`: add `_build_<name>_phase` and wire it into `build_phases`'s
    ordered list — **decide its position** relative to the existing ten and
    justify it (it changes what later phases can read).

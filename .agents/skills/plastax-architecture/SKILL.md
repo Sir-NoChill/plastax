@@ -83,7 +83,7 @@ Then implement, and run the **`plastax-review`** skill before committing.
 | Assembly | `step.py`, `builder.py` | jit/donate/shard-map; eager construction |
 | Compiler | `phases.py` | traits → ordered pure phases (elision) |
 | Engine | `sweep.py`, `topo.py` | gather/map/reduce/apply; levels/resort/capacity |
-| Declaration | `traits.py` | `Network` base + policy Protocols |
+| Declaration | `network.py`, `policies/` | `Network` base; policy Protocols and pairs |
 | Substrate | `state.py`, `views.py`, `monoid.py` | arena state; views/writes; combine algebra |
 | Leaf | `_types.py` | NewTypes, `UnitField`, `ConnField`, enums |
 | Generators | `topology.py`, `shard.py` | host-side topology DSL; Scheme-B partition math |

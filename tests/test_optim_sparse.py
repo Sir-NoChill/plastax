@@ -1,6 +1,6 @@
 """A regrown connection's optimizer state is zeroed.
 
-The add_conn phase resets a grown edge's untouched fields to their FieldSpec
+The add_conn phase resets a grown edge's untouched fields to their field
 default, so a stateful optimizer (adam) starts a regrown edge's moments and step
 counter at 0 -- never inheriting the pruned edge that held the slot. This is the
 A.2 foundation for RigL/SET-style regrow-zeroing.
@@ -54,7 +54,7 @@ class _PruneFromUnit0(px.policies.PruneConnPolicy):
 class _GrowAhead(px.policies.ScoreAddConnPolicy[None]):
     """Grow level-ahead edges (dst deeper than src, so no resort), each marked
     with a distinctive weight. Optimizer columns are untouched, so the phase
-    resets them to their FieldSpec default."""
+    resets them to their field default."""
 
     dedupe_live = True  # pre-L4 grid default: never regrow a live edge
 

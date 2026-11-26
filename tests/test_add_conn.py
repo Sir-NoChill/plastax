@@ -71,7 +71,7 @@ class _WindowAddConn(px.policies.ScoreAddConnPolicy[None]):
     tags every newly-committed edge with a distinct, recognizable weight
     (_NEW_WEIGHT) so added edges are trivially distinguishable from the
     pre-existing ANCHOR edges (5.0..1.0) and from a dead slot's
-    FieldSpec-default weight (0.0)."""
+    field-default weight (0.0)."""
 
     max_new_per_level = 3
 

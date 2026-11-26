@@ -156,15 +156,15 @@ def test_a_pair_with_neither_half_is_refused() -> None:
 # --------------------------------------------------------------------------- #
 # The optimizer brings its update and its fields
 # --------------------------------------------------------------------------- #
-GRAD = px.FieldSpec("grad", np.float32, 0.0)
-COUNT = px.FieldSpec("opt/count", np.float32, 0.0)
-SEEN = px.FieldSpec("opt/seen", np.float32, 0.0)
+GRAD = px.UnitField[np.float32]("grad")
+COUNT = px.ConnField[np.float32]("opt/count")
+SEEN = px.UnitField[np.float32]("opt/seen")
 
 
 class CountConn(px.policies.UpdateConnPolicy):
     """Adds one to the optimizer's connection column every step."""
 
-    def incoming(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -172,19 +172,13 @@ class CountConn(px.policies.UpdateConnPolicy):
         c: px.ConnView,
         cid: px.ConnIdx,
         g: Any,
+    ) -> jax.Array:
+        return jnp.float32(0.0)  # this rule needs nothing from its units
+
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: Any, total: jax.Array
     ) -> px.ConnWrite:
         return px.ConnWrite.of((COUNT, c[COUNT, cid] + 1.0))
-
-    def outgoing(
-        self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: Any,
-    ) -> px.ConnWrite:
-        return px.ConnWrite.of()
 
 
 class CountUnit(px.policies.UpdateUnitPolicy):

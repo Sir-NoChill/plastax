@@ -21,8 +21,8 @@ from plastax.layers import BuildError, Dense, Units
 from plastax.phases import phase_scopes, plan_prune_fusion
 
 KEY = jax.random.key(0)
-SEEN = px.FieldSpec("seen", np.float32, 0.0)
-SLOT = px.FieldSpec("slot", np.int32, -1)
+SEEN = px.UnitField[np.float32]("seen")
+SLOT = px.ConnField[np.int32]("slot", default=-1)
 X = jnp.asarray(np.random.default_rng(0).normal(size=5), jnp.float32)
 
 
@@ -51,35 +51,7 @@ class Summed(px.policies.ForwardUnitPolicy):
 class Halve(px.policies.UpdateConnPolicy):
     """Every weight it is run for is halved, and is told which slot it is in."""
 
-    def incoming(
-        self,
-        u: px.UnitView,
-        dst: px.UnitIdx,
-        src: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: None,
-    ) -> px.ConnWrite:
-        return px.ConnWrite.of(
-            (px.WEIGHT, 0.5 * c[px.WEIGHT, cid]), (SLOT, jnp.asarray(cid, jnp.int32))
-        )
-
-    def outgoing(
-        self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: None,
-    ) -> px.ConnWrite:
-        return px.ConnWrite.of()
-
-
-class HalveOnce(Halve):
-    """The same rule in the form an optimizer has: one step from a batch's mean."""
-
-    def per_sample(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -88,27 +60,20 @@ class HalveOnce(Halve):
         cid: px.ConnIdx,
         g: None,
     ) -> jax.Array:
-        return jnp.float32(0.5)
+        return jnp.float32(0.0)  # this rule needs nothing from its units
 
-    def incoming_batched(
-        self,
-        u: px.UnitView,
-        dst: px.UnitIdx,
-        src: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: None,
-        stat: jax.Array,
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: None, total: jax.Array
     ) -> px.ConnWrite:
         return px.ConnWrite.of(
-            (px.WEIGHT, stat * c[px.WEIGHT, cid]), (SLOT, jnp.asarray(cid, jnp.int32))
+            (px.WEIGHT, 0.5 * c[px.WEIGHT, cid]), (SLOT, jnp.asarray(cid, jnp.int32))
         )
 
 
 class Quarter(px.policies.UpdateConnPolicy):
     """A second, different connection update: every weight is quartered."""
 
-    def incoming(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -116,19 +81,13 @@ class Quarter(px.policies.UpdateConnPolicy):
         c: px.ConnView,
         cid: px.ConnIdx,
         g: None,
+    ) -> jax.Array:
+        return jnp.float32(0.0)  # this rule needs nothing from its units
+
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: None, total: jax.Array
     ) -> px.ConnWrite:
         return px.ConnWrite.of((px.WEIGHT, 0.25 * c[px.WEIGHT, cid]))
-
-    def outgoing(
-        self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: None,
-    ) -> px.ConnWrite:
-        return px.ConnWrite.of()
 
 
 class CountTwo(px.policies.UpdateUnitPolicy):
@@ -235,7 +194,7 @@ class Built:
 # The connection update
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("batch", [None, 2])
-@pytest.mark.parametrize("rule", [Halve(), HalveOnce()])
+@pytest.mark.parametrize("rule", [Halve()])
 def test_an_update_given_to_one_layer_changes_that_layers_weights_alone(
     rule: Any, batch: int | None
 ) -> None:
@@ -250,7 +209,7 @@ def test_an_update_given_to_one_layer_changes_that_layers_weights_alone(
 
 
 @pytest.mark.parametrize("batch", [None, 2])
-@pytest.mark.parametrize("rule", [Halve(), HalveOnce()])
+@pytest.mark.parametrize("rule", [Halve()])
 def test_a_layer_given_no_update_keeps_its_weights(
     rule: Any, batch: int | None
 ) -> None:
@@ -265,7 +224,7 @@ def test_a_layer_given_no_update_keeps_its_weights(
 
 
 @pytest.mark.parametrize("batch", [None, 2])
-@pytest.mark.parametrize("rule", [Halve(), HalveOnce()])
+@pytest.mark.parametrize("rule", [Halve()])
 def test_a_policy_is_given_each_connections_slot_in_its_bucket(
     rule: Any, batch: int | None
 ) -> None:
@@ -399,7 +358,7 @@ def test_pruning_on_some_layers_is_not_fused_into_the_forward_sweep() -> None:
 # Two policies in one phase, each on its own layers
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("batch", [None, 2])
-@pytest.mark.parametrize("rule", [Halve(), HalveOnce()])
+@pytest.mark.parametrize("rule", [Halve()])
 def test_two_connection_updates_each_change_their_own_layers(
     rule: Any, batch: int | None
 ) -> None:
@@ -539,8 +498,8 @@ def test_unit_pruning_on_a_layer_needs_a_unit_capacity() -> None:
 # --------------------------------------------------------------------------- #
 # A linear network, inputs -> first -> middle -> head, with no bias and squared error.
 # Its gradients are written out below as `jax.grad` gives them.
-GRAD = px.FieldSpec("grad", np.float32, 0.0)
-SEED = px.FieldSpec("seed", np.float32, 0.0)
+GRAD = px.UnitField[np.float32]("grad")
+SEED = px.UnitField[np.float32]("seed")
 W1 = np.random.default_rng(1).normal(size=(4, 5)).astype(np.float32)
 W2 = np.random.default_rng(2).normal(size=(3, 4)).astype(np.float32)
 W3 = np.random.default_rng(3).normal(size=(2, 3)).astype(np.float32)
@@ -990,7 +949,7 @@ def test_growth_that_belongs_to_one_layer_is_still_refused() -> None:
 # --------------------------------------------------------------------------- #
 LR = 0.05
 L1 = 1.0  # a strong pull toward zero, so that weights cross it within a few steps
-CROSSED = px.FieldSpec("crossed", np.bool_, False)
+CROSSED = px.ConnField[np.bool_]("crossed")
 
 
 class DeepR(px.policies.UpdateConnPolicy):
@@ -999,7 +958,7 @@ class DeepR(px.policies.UpdateConnPolicy):
     DeepR without its noise, which waits for a policy's own random numbers.
     """
 
-    def incoming(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -1007,22 +966,15 @@ class DeepR(px.policies.UpdateConnPolicy):
         c: px.ConnView,
         cid: px.ConnIdx,
         g: None,
+    ) -> jax.Array:
+        return u[GRAD, dst] * u[px.ACTIVATION, src]
+
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: None, total: jax.Array
     ) -> px.ConnWrite:
         w = c[px.WEIGHT, cid]
-        grad = u[GRAD, dst] * u[px.ACTIVATION, src]
-        new = w - LR * (grad + L1 * jnp.sign(w))
+        new = w - LR * (total + L1 * jnp.sign(w))
         return px.ConnWrite.of((px.WEIGHT, new), (CROSSED, w * new < 0.0))
-
-    def outgoing(
-        self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: None,
-    ) -> px.ConnWrite:
-        return px.ConnWrite.of()
 
 
 class SignCrossed(px.policies.PruneConnPolicy):

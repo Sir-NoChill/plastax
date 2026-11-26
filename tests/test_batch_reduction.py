@@ -19,9 +19,9 @@ import pytest
 
 import plastax as px
 
-VALUE = px.FieldSpec.float32("test/value")
-COUNT = px.FieldSpec.int32("test/count")
-UNTOUCHED = px.FieldSpec.float32("test/untouched", 0.1)
+VALUE = px.UnitField[np.float32]("test/value")
+COUNT = px.UnitField[np.int32]("test/count")
+UNTOUCHED = px.UnitField[np.float32]("test/untouched", default=0.1)
 
 # Inputs 0, 1 -> hidden 2 -> output 3, plus a skip edge 1 -> 3. Dyadic weights
 # and inputs keep every per-sample sum exact.
@@ -211,7 +211,7 @@ def test_activation_must_be_declared_when_the_net_is_defined() -> None:
 
 
 def test_the_loss_seed_field_must_be_declared_when_the_net_is_defined() -> None:
-    seed = px.FieldSpec.float32("test/seed")
+    seed = px.UnitField[np.float32]("test/seed")
 
     class _Loss(px.policies.LossPolicy):
         seed_field = seed
@@ -251,7 +251,7 @@ def test_the_loss_seed_field_must_be_declared_when_the_net_is_defined() -> None:
             px.policies.FieldReductions(
                 {
                     px.ACTIVATION: px.policies.Reduction.MEAN,
-                    px.FieldSpec.boolean("test/flag"): px.policies.Reduction.SUM,
+                    px.UnitField[np.bool_]("test/flag"): px.policies.Reduction.SUM,
                 }
             ),
             ValueError,
@@ -278,7 +278,7 @@ def test_the_policy_is_validated_when_the_net_is_defined(
 
 
 def test_sum_on_a_boolean_column_is_rejected() -> None:
-    flag = px.FieldSpec.boolean("test/flag")
+    flag = px.UnitField[np.bool_]("test/flag")
     with pytest.raises(TypeError, match="SUM needs a numeric"):
 
         class _Bad(px.Network[None]):
@@ -293,7 +293,7 @@ def test_sum_on_a_boolean_column_is_rejected() -> None:
 
 
 def test_field_reductions_rejects_a_field_declared_twice() -> None:
-    twin = px.FieldSpec.float32(VALUE.name, 1.0)
+    twin = px.UnitField[np.float32](VALUE.name, default=1.0)
     with pytest.raises(ValueError, match="declared twice"):
         px.policies.FieldReductions(
             {VALUE: px.policies.Reduction.MEAN, twin: px.policies.Reduction.SUM}

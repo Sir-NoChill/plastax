@@ -25,10 +25,10 @@ import pytest
 import plastax as px
 from plastax.phases import build_add_unit_phase
 
-SPAWN = px.FieldSpec.int32("test/spawn", default=0)
-OFFSET = px.FieldSpec.int32("test/offset", default=1)
-PARENT = px.FieldSpec.int32("test/parent", default=-1)
-TRACE = px.FieldSpec.float32("test/trace", default=0.25)
+SPAWN = px.UnitField[np.int32]("test/spawn")
+OFFSET = px.UnitField[np.int32]("test/offset", default=1)
+PARENT = px.UnitField[np.int32]("test/parent", default=-1)
+TRACE = px.UnitField[np.float32]("test/trace", default=0.25)
 
 _N = 6
 _CAPACITY = 8
@@ -170,11 +170,11 @@ def _x(inputs: jax.Array) -> px.StepInputs:
     return px.StepInputs(inputs=inputs, targets=None)
 
 
-def _col(state: Any, spec: px.FieldSpec[Any]) -> np.ndarray:
+def _col(state: Any, spec: px.UnitField[Any]) -> np.ndarray:
     return np.asarray(state.units[spec.name])
 
 
-def _set(state: Any, spec: px.FieldSpec[Any], values: dict[int, Any]) -> Any:
+def _set(state: Any, spec: px.UnitField[Any], values: dict[int, Any]) -> Any:
     col = state.units[spec.name]
     for i, v in values.items():
         col = col.at[i].set(v)

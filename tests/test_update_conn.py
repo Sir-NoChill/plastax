@@ -88,7 +88,7 @@ _DUMMY_INPUTS = px.StepInputs(inputs=jnp.zeros((0,), dtype=jnp.float32), targets
 
 def test_dead_conns_are_never_updated_by_either_pass() -> None:
     """Dead slots (headroom beyond the 1 live edge, capacity_policy's
-    min_bucket=64 default) must keep the FieldSpec default weight (0.0)
+    min_bucket=64 default) must keep the field default weight (0.0)
     through both passes -- the null-slot-discipline analogue (sweep.py's
     _build_conn_update docstring): a dead row's computed write is
     discarded, not merged."""

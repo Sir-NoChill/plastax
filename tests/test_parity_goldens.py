@@ -127,8 +127,8 @@ def test_reference_philox_is_bit_exact() -> None:
 # passes_v1: the dyadic ReLU MLP, exact equality.
 # ---------------------------------------------------------------------------
 
-GRAD_PRE_ACT = px.FieldSpec.float32("grad_pre_act")
-LOSS_GRAD = px.FieldSpec.float32("loss_grad")
+GRAD_PRE_ACT = px.UnitField[np.float32]("grad_pre_act")
+LOSS_GRAD = px.UnitField[np.float32]("loss_grad")
 
 
 class _WeightedSumMap:

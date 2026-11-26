@@ -22,7 +22,7 @@ import plastax as px
 from plastax.phases import StepInputs, _build_loss_phase
 from plastax.views import UnitWrite
 
-LossGrad = px.FieldSpec.float32("loss_grad")
+LossGrad = px.UnitField[np.float32]("loss_grad")
 
 # The loss phase ignores StepInputs.inputs (step.py scatters it before any
 # phase runs); these tests build the phase directly, so any (1,) value does.
@@ -141,7 +141,7 @@ def test_trace_size_independent_of_output_count() -> None:
     assert _loss_eqn_count(8) == _loss_eqn_count(512)
 
 
-def _net_with_loss(loss: object, fields: tuple[px.FieldSpec[np.float32], ...]) -> None:
+def _net_with_loss(loss: object, fields: tuple[px.UnitField[np.float32], ...]) -> None:
     type(
         "_Checked",
         (px.Network,),
@@ -164,7 +164,7 @@ def test_seed_field_must_be_a_declared_float_unit_column() -> None:
     """The seed column must exist on the network and hold floats."""
     with pytest.raises(TypeError, match="seed_field"):
         _net_with_loss(px.policies.SoftmaxCrossEntropyLossPolicy(LossGrad), ())
-    counts = px.FieldSpec.int32("counts")
+    counts = px.UnitField[np.int32]("counts")
     with pytest.raises(TypeError, match="float"):
         _net_with_loss(px.policies.SoftmaxCrossEntropyLossPolicy(counts), (counts,))  # type: ignore[arg-type]
     _net_with_loss(px.policies.SoftmaxCrossEntropyLossPolicy(LossGrad), (LossGrad,))

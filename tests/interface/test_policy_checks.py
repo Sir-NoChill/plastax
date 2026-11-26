@@ -24,10 +24,10 @@ import plastax.layers as pxl
 from plastax.layers import Dense, Units
 
 KEY = jax.random.key(0)
-GRAD = px.FieldSpec("grad", np.float32, 0.0)
-SEEN = px.FieldSpec("seen", np.float32, 0.0)
-FLAG = px.FieldSpec("flag", np.bool_, False)
-MARK = px.FieldSpec("mark", np.bool_, False)  # on connections
+GRAD = px.UnitField[np.float32]("grad")
+SEEN = px.UnitField[np.float32]("seen")
+FLAG = px.UnitField[np.bool_]("flag")
+MARK = px.ConnField[np.bool_]("mark")  # on connections
 
 
 # --------------------------------------------------------------------------- #
@@ -56,7 +56,7 @@ class Sends(px.policies.ForwardConnPolicy, px.policies.BackwardConnPolicy):
 class Reduces(px.policies.ForwardUnitPolicy, px.policies.BackwardUnitPolicy):
     """A unit half that reduces with `combine` and writes `field`."""
 
-    def __init__(self, combine: Any, field: px.FieldSpec[Any] = px.ACTIVATION) -> None:
+    def __init__(self, combine: Any, field: px.UnitField[Any] = px.ACTIVATION) -> None:
         self.combine = combine
         self.field = field
 
@@ -67,7 +67,7 @@ class Reduces(px.policies.ForwardUnitPolicy, px.policies.BackwardUnitPolicy):
 class Writes(px.policies.UpdateUnitPolicy):
     """A unit update that writes what a test gives it."""
 
-    def __init__(self, *pairs: tuple[px.FieldSpec[Any], Any]) -> None:
+    def __init__(self, *pairs: tuple[px.UnitField[Any], Any]) -> None:
         self.pairs = pairs
 
     def update(self, u: px.UnitView, i: px.UnitIdx, g: Any) -> px.UnitWrite:
@@ -75,12 +75,12 @@ class Writes(px.policies.UpdateUnitPolicy):
 
 
 class Marks(px.policies.UpdateConnPolicy):
-    """A connection update that writes what a test gives it on the incoming side."""
+    """A connection update that writes what a test gives it in its step."""
 
-    def __init__(self, *pairs: tuple[px.FieldSpec[Any], Any]) -> None:
+    def __init__(self, *pairs: tuple[px.ConnField[Any], Any]) -> None:
         self.pairs = pairs
 
-    def incoming(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -88,19 +88,36 @@ class Marks(px.policies.UpdateConnPolicy):
         c: px.ConnView,
         cid: px.ConnIdx,
         g: Any,
+    ) -> jax.Array:
+        return jnp.float32(0.0)  # this rule needs nothing from its units
+
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: Any, total: jax.Array
     ) -> px.ConnWrite:
         return px.ConnWrite.of(*self.pairs)
 
-    def outgoing(
+
+class Contributes(px.policies.UpdateConnPolicy):
+    """A connection update whose contribution and combine a test chooses."""
+
+    def __init__(self, returns: Any, combine: Any = px.monoid.sum_) -> None:
+        self.returns = returns
+        self.combine = combine
+
+    def contribution(
         self,
         u: px.UnitView,
-        src: px.UnitIdx,
         dst: px.UnitIdx,
+        src: px.UnitIdx,
         c: px.ConnView,
         cid: px.ConnIdx,
         g: Any,
-    ) -> px.ConnWrite:
-        return px.ConnWrite.of()
+    ) -> Any:
+        return self.returns(u[px.ACTIVATION, src])
+
+    def step(self, c: px.ConnView, cid: px.ConnIdx, g: Any, total: Any) -> px.ConnWrite:
+        first = total[0] if isinstance(total, tuple) else total
+        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid] + first))
 
 
 def one(x: jax.Array) -> Any:
@@ -279,7 +296,7 @@ def test_a_python_float_does_not_fit_a_bool_field() -> None:
 
 
 def test_a_write_to_a_field_the_element_does_not_have_lists_those_it_has() -> None:
-    missing = px.FieldSpec("missing", np.float32, 0.0)
+    missing = px.UnitField[np.float32]("missing")
     net = network(update=px.policies.Update(unit=Writes((missing, 0.0))))
 
     (fault,) = net.faults()
@@ -312,7 +329,7 @@ def test_a_write_given_one_field_twice_is_refused_where_it_is_written() -> None:
 
 
 def test_a_field_written_under_another_fields_name_is_a_fault() -> None:
-    imposter = px.FieldSpec("seen", np.int32, 0)
+    imposter = px.UnitField[np.int32]("seen")
     net = network(update=px.policies.Update(unit=Writes((imposter, jnp.int32(1)))))
 
     (fault,) = net.faults()
@@ -393,3 +410,68 @@ def test_a_sound_network_builds_and_steps() -> None:
 
     assert net.faults() == []
     assert np.asarray(net.init(KEY).step(inputs, outputs=True).outputs).shape == (3,)
+
+
+# --------------------------------------------------------------------------- #
+# An update's contribution against its own combine
+# --------------------------------------------------------------------------- #
+def test_a_contribution_and_a_combine_that_agree_are_sound() -> None:
+    pair = (sum_, px.monoid.max_)
+
+    assert kinds(network(update=px.policies.Update(conn=Contributes(one)))) == []
+    assert kinds(network(update=px.policies.Update(conn=Contributes(two, pair)))) == []
+
+
+def test_a_pair_contributed_where_one_scalar_is_combined_is_a_fault() -> None:
+    net = network(update=px.policies.Update(conn=Contributes(two)))
+
+    (fault,) = net.faults()
+
+    assert fault.kind == "total"
+    assert fault.where == "the network, update"
+    assert fault.policy == "Contributes.contribution"
+    assert "Contributes.combine" in fault.message
+
+
+def test_one_scalar_contributed_where_a_pair_is_combined_is_a_fault() -> None:
+    pair = (sum_, px.monoid.max_)
+
+    assert kinds(network(update=px.policies.Update(conn=Contributes(one, pair)))) == [
+        "total"
+    ]
+
+
+def test_a_contribution_that_raises_is_a_fault_and_step_is_not_traced() -> None:
+    def broken(x: jax.Array) -> Any:
+        raise RuntimeError("no such thing")
+
+    net = network(update=px.policies.Update(conn=Contributes(broken)))
+
+    (fault,) = net.faults()
+
+    assert fault.kind == "trace"
+    assert fault.policy == "Contributes.contribution"
+
+
+def test_a_step_that_writes_a_field_the_connection_does_not_have_is_a_fault() -> None:
+    missing = px.ConnField[np.float32]("missing")
+
+    (fault,) = network(update=px.policies.Update(conn=Marks((missing, 1.0)))).faults()
+
+    assert fault.kind == "write"
+    assert fault.policy == "Marks.step"
+
+
+def test_an_update_with_no_combine_is_refused_naming_it() -> None:
+    class Bare:
+        def contribution(
+            self, u: Any, dst: Any, src: Any, c: Any, cid: Any, g: Any
+        ) -> Any:
+            return jnp.float32(0.0)
+
+        def step(self, c: Any, cid: Any, g: Any, total: Any) -> px.ConnWrite:
+            return px.ConnWrite.of()
+
+    update: Any = Bare()
+    with pytest.raises(TypeError, match="combine, contribution, step"):
+        network(update=px.policies.Update(conn=update))

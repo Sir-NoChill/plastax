@@ -72,7 +72,7 @@ class _PlainSGD:
 
 def _mlp(
     update: px.policies.UpdateConnPolicy[None],
-    extra_conn: tuple[px.FieldSpec[np.generic], ...] = (),
+    extra_conn: tuple[px.ConnField[np.generic], ...] = (),
 ) -> tuple[type[px.Network[None]], px.NetworkStatic, px.NetworkState[None]]:
     update_ = update
 
@@ -300,7 +300,7 @@ def test_linear_forward_is_exact_on_a_churned_arena(layout: str) -> None:
 def test_mean_of_writes_leaves_unwritten_columns_and_dead_slots_bit_identical() -> None:
     # Regression: averaging absolute values over B = 3 drifted every float
     # column by an ulp per step, including ones the rule never writes.
-    aux = px.FieldSpec.float32("test/aux", 0.1)
+    aux = px.ConnField[np.float32]("test/aux", default=0.1)
     net, static, state = _mlp(_PlainSGD(), (aux,))
     step = px.make_step(net, static, batch_size=3)
     before = [np.asarray(b[aux.name]).copy() for b in state.conns]

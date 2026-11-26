@@ -19,9 +19,9 @@ import pytest
 import plastax as px
 from plastax.phases import plan_prune_fusion
 
-GRAD = px.FieldSpec.float32("test/grad")
-LOSS_GRAD = px.FieldSpec.float32("test/loss_grad")
-TRACE = px.FieldSpec.float32("test/trace")
+GRAD = px.UnitField[np.float32]("test/grad")
+LOSS_GRAD = px.UnitField[np.float32]("test/loss_grad")
+TRACE = px.UnitField[np.float32]("test/trace")
 _LR = np.float32(0.125)
 
 # Inputs 0, 1 -> hidden 2 -> output 3, plus a skip edge 1 -> 3.

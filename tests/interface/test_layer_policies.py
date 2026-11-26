@@ -27,8 +27,8 @@ from plastax.layers._policies import PHASES, conn_policies, split_pairs, unit_po
 from plastax.policies import INHERIT
 
 KEY = jax.random.key(0)
-GRAD = px.FieldSpec("grad", np.float32, 0.0)
-SEEN = px.FieldSpec("seen", np.float32, 0.0)
+GRAD = px.UnitField[np.float32]("grad")
+SEEN = px.UnitField[np.float32]("seen")
 NOTHING = dict.fromkeys(PHASES, INHERIT)  # a layer given no policy keyword
 
 
@@ -64,7 +64,7 @@ class Both(WeightedSum, Summed):
 
 
 class Decay(px.policies.UpdateConnPolicy):
-    def incoming(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -72,19 +72,13 @@ class Decay(px.policies.UpdateConnPolicy):
         c: px.ConnView,
         cid: px.ConnIdx,
         g: Any,
+    ) -> jax.Array:
+        return jnp.float32(0.0)  # this rule needs nothing from its units
+
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: Any, total: jax.Array
     ) -> px.ConnWrite:
         return px.ConnWrite.of((px.WEIGHT, 0.5 * c[px.WEIGHT, cid]))
-
-    def outgoing(
-        self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: Any,
-    ) -> px.ConnWrite:
-        return px.ConnWrite.of()
 
 
 class Count(px.policies.UpdateUnitPolicy):

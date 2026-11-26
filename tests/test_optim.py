@@ -28,7 +28,6 @@ import numpy as np
 import pytest
 
 import plastax as px
-from plastax._types import FieldSpec
 
 optax = pytest.importorskip("optax")
 
@@ -59,7 +58,7 @@ STEPS = 60
 # while tolerating the differing reduction order of the two backends.
 RTOL, ATOL = 1e-4, 1e-5
 
-OptFactory = Callable[[FieldSpec[np.float32]], px.optim.Optimizer]
+OptFactory = Callable[[px.UnitField[np.float32]], px.optim.Optimizer]
 
 # Each plastax optimizer paired with the optax transform it must reproduce.
 _CASES: list[tuple[str, OptFactory, object]] = [

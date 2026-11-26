@@ -23,9 +23,9 @@ import pytest
 
 import plastax as px
 
-GRAD = px.FieldSpec.float32("test/grad")
-LOSS_GRAD = px.FieldSpec.float32("test/loss_grad")
-APPLIED = px.FieldSpec.float32("test/applied")
+GRAD = px.UnitField[np.float32]("test/grad")
+LOSS_GRAD = px.UnitField[np.float32]("test/loss_grad")
+APPLIED = px.UnitField[np.float32]("test/applied")
 
 # Two inputs (0, 1), two hidden (2, 3), two outputs (4, 5).
 _N = 6
@@ -332,7 +332,7 @@ def test_pruned_is_a_reserved_field_name() -> None:
 
         class _Bad(px.Network[None]):
             forward = OffsetForward()
-            extra_unit_fields = (px.FieldSpec.boolean("pruned"),)
+            extra_unit_fields = (px.UnitField[np.bool_]("pruned"),)
 
 
 # ---------------------------------------------------------------------------

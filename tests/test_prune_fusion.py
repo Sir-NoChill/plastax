@@ -32,10 +32,10 @@ G = dict[str, jax.Array]
 
 # Written by the forward's apply from the globals alone (no accumulator), and
 # read by the bench-style prune predicate: legal, "forwarded".
-PRUNED = px.FieldSpec.int32("test/pruned")
+PRUNED = px.UnitField[np.int32]("test/pruned")
 # Written by the forward's apply from the accumulator: never legal to read.
-FIRED = px.FieldSpec.boolean("test/fired", default=False)
-TRACE = px.FieldSpec.float32("test/trace")
+FIRED = px.UnitField[np.bool_]("test/fired")
+TRACE = px.UnitField[np.float32]("test/trace")
 
 
 def _hash01(a: jax.Array, b: jax.Array, c: jax.Array) -> jax.Array:

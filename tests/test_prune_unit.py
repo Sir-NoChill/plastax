@@ -27,9 +27,9 @@ import plastax as px
 from plastax import topo
 from plastax.phases import build_phases, plan_prune_fusion
 
-TRACE = px.FieldSpec.float32("test/trace", default=0.25)
-COUNT = px.FieldSpec.int32("test/count", default=7)
-FLAG = px.FieldSpec.boolean("test/flag", default=True)
+TRACE = px.UnitField[np.float32]("test/trace", default=0.25)
+COUNT = px.UnitField[np.int32]("test/count", default=7)
+FLAG = px.UnitField[np.bool_]("test/flag", default=True)
 
 _N = 6
 _CAPACITY = 8
@@ -131,7 +131,7 @@ def _x(inputs: jax.Array) -> px.StepInputs:
     return px.StepInputs(inputs=inputs, targets=None)
 
 
-def _col(state: Any, spec: px.FieldSpec[Any]) -> np.ndarray:
+def _col(state: Any, spec: px.UnitField[Any]) -> np.ndarray:
     return np.asarray(state.units[spec.name])
 
 

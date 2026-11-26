@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 import plastax as px
-from plastax._types import WEIGHT, FieldSpec
+from plastax._types import WEIGHT
 from plastax.builder import _window_column
 from plastax.state import Columns
 from plastax.views import UnitWrite
@@ -50,8 +50,8 @@ class _PipelineNet(px.Network[None]):
     propagation = px.Propagation.PIPELINE
 
 
-Bias = FieldSpec.float32("bias")
-Tag = FieldSpec.float32("tag")
+Bias = px.UnitField[np.float32]("bias")
+Tag = px.ConnField[np.float32]("tag")
 
 
 class _ExtraFieldsNet(px.Network[None]):

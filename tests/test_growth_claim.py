@@ -28,8 +28,8 @@ import pytest
 import plastax as px
 from plastax import phases
 
-_AGE = px.FieldSpec.int32("test/age")  # written by init
-_TRACE = px.FieldSpec.float32("test/trace", default=1.5)  # left at its default
+_AGE = px.ConnField[np.int32]("test/age")  # written by init
+_TRACE = px.ConnField[np.float32]("test/trace", default=1.5)  # left at its default
 _STEPS = 24
 
 

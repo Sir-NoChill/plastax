@@ -16,10 +16,29 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array, Int32, Shaped
 
-from plastax._types import ConnIdx, FieldSpec, UnitIdx
+from plastax._types import ConnField, ConnIdx, UnitField, UnitIdx, _Field, _refuse
 from plastax.state import Columns
 
 DT = TypeVar("DT", bound=np.generic)
+
+
+def _require(kind: type[_Field[Any]], spec: object, where: str) -> None:
+    """Refuse a field of the wrong kind where one of `kind` is read or written.
+
+    Runs while a step is traced, so it costs nothing in the compiled step.
+
+    Args:
+        kind: `UnitField` or `ConnField`.
+        spec: What was given.
+        where: The read or the write, for the message, as "a unit view".
+    """
+    if not isinstance(spec, kind):
+        _refuse(
+            f"{where} was given {spec!r}, which is not a {kind.__name__}. Unit "
+            f"fields are read and written through units, connection fields "
+            f"through connections."
+        )
+
 
 type Written = Shaped[Array, ""] | bool | int | float
 """A value a policy writes to one field of one element.
@@ -35,20 +54,21 @@ class UnitView:
 
     _cols: Columns
 
-    def __getitem__(self, key: tuple[FieldSpec[DT], UnitIdx]) -> Shaped[Array, ""]:
+    def __getitem__(self, key: tuple[UnitField[DT], UnitIdx]) -> Shaped[Array, ""]:
         """Return the scalar value for a field at a unit index.
 
         Args:
-            key: Field spec and unit index to look up.
+            key: Unit field and unit index to look up.
 
         Returns:
             The scalar value at that field and index.
         """
         spec, idx = key
+        _require(UnitField, spec, "A unit view")
         return self._cols[spec.name][idx]
 
     def gather(
-        self, spec: FieldSpec[DT], ids: Int32[Array, " n"]
+        self, spec: UnitField[DT], ids: Int32[Array, " n"]
     ) -> Shaped[Array, " n"]:
         """Return a field's values at several units, in the order of `ids`.
 
@@ -56,12 +76,13 @@ class UnitView:
         through this.
 
         Args:
-            spec: Field spec to read.
+            spec: Unit field to read.
             ids: Unit indices to read, any order.
 
         Returns:
             The field's values at `ids`.
         """
+        _require(UnitField, spec, "A unit view")
         return self._cols[spec.name][ids]
 
 
@@ -71,27 +92,29 @@ class ConnView:
 
     _cols: Columns
 
-    def __getitem__(self, key: tuple[FieldSpec[DT], ConnIdx]) -> Shaped[Array, ""]:
+    def __getitem__(self, key: tuple[ConnField[DT], ConnIdx]) -> Shaped[Array, ""]:
         """Return the scalar value for a field at a connection index.
 
         Args:
-            key: Field spec and connection index to look up.
+            key: Connection field and connection index to look up.
 
         Returns:
             The scalar value at that field and index.
         """
         spec, idx = key
+        _require(ConnField, spec, "A connection view")
         return self._cols[spec.name][idx]
 
 
-def _named(
-    kind: str, pairs: tuple[tuple[FieldSpec[Any], Any], ...]
-) -> tuple[dict[str, Any], dict[str, FieldSpec[Any]]]:
+def _named[F: _Field[Any]](
+    kind: str, field: type[F], pairs: tuple[tuple[F, Any], ...]
+) -> tuple[dict[str, Any], dict[str, F]]:
     """Key the pairs of a write by field name, refusing a name given twice.
 
     Args:
         kind: "UnitWrite" or "ConnWrite", for the message.
-        pairs: The field spec and value pairs.
+        field: The kind of field the write holds.
+        pairs: The field and value pairs.
 
     Returns:
         The values by field name, and the field each name came from.
@@ -100,8 +123,9 @@ def _named(
         ValueError: If two pairs name the same field.
     """
     fields: dict[str, Any] = {}
-    specs: dict[str, FieldSpec[Any]] = {}
+    specs: dict[str, F] = {}
     for spec, value in pairs:
+        _require(field, spec, f"{kind}.of")
         if spec.name in fields:
             raise ValueError(
                 f"{kind}.of was given the field {spec.name!r} twice; a write "
@@ -127,19 +151,19 @@ class UnitWrite:
     """
 
     fields: Mapping[str, Shaped[Array, ""]]
-    specs: Mapping[str, FieldSpec[Any]] = dataclasses.field(default_factory=dict)
+    specs: Mapping[str, UnitField[Any]] = dataclasses.field(default_factory=dict)
 
     @staticmethod
-    def of(*pairs: tuple[FieldSpec[DT], Written]) -> UnitWrite:
-        """Build a UnitWrite from field-spec/value pairs.
+    def of(*pairs: tuple[UnitField[DT], Written]) -> UnitWrite:
+        """Build a UnitWrite from field/value pairs.
 
         Args:
-            *pairs: Field spec and value pairs to write.
+            *pairs: Unit field and value pairs to write.
 
         Returns:
             A UnitWrite mapping field names to values.
         """
-        return UnitWrite(*_named("UnitWrite", pairs))
+        return UnitWrite(*_named("UnitWrite", UnitField, pairs))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -154,16 +178,16 @@ class ConnWrite:
     """
 
     fields: Mapping[str, Shaped[Array, ""]]
-    specs: Mapping[str, FieldSpec[Any]] = dataclasses.field(default_factory=dict)
+    specs: Mapping[str, ConnField[Any]] = dataclasses.field(default_factory=dict)
 
     @staticmethod
-    def of(*pairs: tuple[FieldSpec[DT], Written]) -> ConnWrite:
-        """Build a ConnWrite from field-spec/value pairs.
+    def of(*pairs: tuple[ConnField[DT], Written]) -> ConnWrite:
+        """Build a ConnWrite from field/value pairs.
 
         Args:
-            *pairs: Field spec and value pairs to write.
+            *pairs: Connection field and value pairs to write.
 
         Returns:
             A ConnWrite mapping field names to values.
         """
-        return ConnWrite(*_named("ConnWrite", pairs))
+        return ConnWrite(*_named("ConnWrite", ConnField, pairs))

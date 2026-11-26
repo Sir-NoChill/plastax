@@ -34,10 +34,12 @@ from plastax._types import (
     PRUNED,
     TO_ID,
     WEIGHT,
+    ConnField,
     ConnIdx,
-    FieldSpec,
     Propagation,
+    UnitField,
     UnitIdx,
+    _refuse,
 )
 from plastax.network import Network
 from plastax.policies import (
@@ -58,11 +60,11 @@ from plastax.state import (
 from plastax.sweep import (
     build_backward_accumulate,
     build_backward_apply,
+    build_conn_update,
     build_forward_accumulate,
     build_forward_apply,
-    build_incoming_conn_update,
-    build_outgoing_conn_update,
     identity_accumulator,
+    reduce_over_uses,
     unit_id_mask,
 )
 from plastax.views import ConnView, UnitView
@@ -347,7 +349,7 @@ def build_batched_phases[GS](
 
 def reduce_batch_units(
     policy: BatchReductionPolicy,
-    fields: Sequence[FieldSpec[Any]],
+    fields: Sequence[UnitField[Any]],
     units_b: Columns,
     units: Columns,
 ) -> Columns:
@@ -524,28 +526,20 @@ def _batched_update_conn_of[GS](
 ) -> Callable[[NetworkState[GS], Columns], NetworkState[GS]]:
     """One policy's connection update from a batch of unit states.
 
-    Two reductions, chosen by what the UpdateConnPolicy declares:
+    `contribution` is evaluated per connection for every sample and reduced
+    over each weight's uses within the sample (`reduce_over_uses`). The totals
+    are averaged over the batch, and `step` is called once per weight with the
+    average: for a gradient rule, one step on the gradient of the batch-mean
+    loss. `step` reads no units, so no batch-reduced unit state is needed.
 
-    - **Exact** (`per_sample` + `incoming_batched`, e.g. every `optim/`
-      bundle): `per_sample` is evaluated per edge for every sample and
-      averaged, then `incoming_batched` applies the rule once with that
-      average -- an optimizer step on the batch-mean gradient. It reads
-      the unit state reduced by the network's `batch_reduction`.
-    - **Mean of writes** (any other UpdateConnPolicy): the incoming and outgoing
-      passes run once per sample against the unchanged connections and each
-      written floating column is averaged over the batch. This equals the
-      batch-mean update for rules linear in the per-sample term (SGD,
-      momentum, plain delta rules), not for rules nonlinear in it (Adam's
-      second moment, for one).
-
-    Both accumulate over the batch in a loop, so memory stays O(capacity)
-    rather than O(batch * capacity).
+    The batch is accumulated in a loop, so memory stays O(capacity) rather
+    than O(batch * capacity).
 
     Type Args:
         GS: the user's global-state pytree, opaque to the framework.
 
     Args:
-        net: the network's trait class, supplying the batch reduction.
+        net: the network's trait class.
         static: static network configuration giving the unit columns.
         scope: the update and the runs of slots it applies to (a `ConnScope`).
 
@@ -553,61 +547,48 @@ def _batched_update_conn_of[GS](
         `(state, batched_units) -> state` with that policy's connections
         updated.
     """
+    del net, static
     uc = scope.policy
     spans = scope.spans
-    policy = net.batch_reduction
-    assert policy is not None  # make_step requires one for a batched step
-    per_sample_fn = getattr(uc, "per_sample", None)
-    incoming_batched_fn = getattr(uc, "incoming_batched", None)
-    incoming = build_incoming_conn_update(uc.incoming)
-    outgoing = build_outgoing_conn_update(uc.outgoing)
 
     def sample(units: Columns, b: jax.Array) -> Columns:
         return {name: col[b] for name, col in units.items()}
 
-    def exact(state: NetworkState[GS], units_b: Columns) -> NetworkState[GS]:
-        assert per_sample_fn is not None and incoming_batched_fn is not None
+    def update(state: NetworkState[GS], units_b: Columns) -> NetworkState[GS]:
         batch = next(iter(units_b.values())).shape[0]
         g = state.globals_
-        mean_units = reduce_batch_units(
-            policy, static.unit_fields, units_b, state.units
-        )
 
         def span_update(bucket: Columns, out: Columns, span: Span) -> Columns:
-            """One optimizer step for the connections in one run of a bucket."""
+            """One step for the connections in one run of a bucket."""
             c_view = ConnView(bucket)
             to_id = cut(bucket[TO_ID.name], span)
             from_id = cut(bucket[FROM_ID.name], span)
             cids = jnp.arange(*span)  # each connection's slot in the bucket
 
-            def stat_of(units: Columns) -> Any:
+            def total_of(units: Columns) -> Any:
                 u_view = UnitView(units)
 
                 def one(d: jax.Array, s_: jax.Array, cid: jax.Array) -> Any:
-                    return per_sample_fn(
+                    return uc.contribution(
                         u_view, UnitIdx(d), UnitIdx(s_), c_view, ConnIdx(cid), g
                     )
 
-                return jax.vmap(one)(to_id, from_id, cids)
+                return reduce_over_uses(uc.combine, jax.vmap(one)(to_id, from_id, cids))
 
-            total = jax.lax.fori_loop(
+            first = total_of(sample(units_b, jnp.int32(0)))
+            _require_floating_total(uc, first)
+            summed = jax.lax.fori_loop(
                 1,
                 batch,
-                lambda b, acc: jax.tree.map(jnp.add, acc, stat_of(sample(units_b, b))),
-                stat_of(sample(units_b, jnp.int32(0))),
+                lambda b, acc: jax.tree.map(jnp.add, acc, total_of(sample(units_b, b))),
+                first,
             )
-            mean_stat = jax.tree.map(lambda x: x / jnp.float32(batch), total)
-            u_view = UnitView(mean_units)
+            mean_total = jax.tree.map(lambda x: x / jnp.float32(batch), summed)
 
-            def apply(
-                d: jax.Array, s_: jax.Array, cid: jax.Array, stat: Any
-            ) -> dict[str, jax.Array]:
-                write = incoming_batched_fn(
-                    u_view, UnitIdx(d), UnitIdx(s_), c_view, ConnIdx(cid), g, stat
-                )
-                return dict(write.fields)
+            def step(cid: jax.Array, total: Any) -> dict[str, jax.Array]:
+                return dict(uc.step(c_view, ConnIdx(cid), g, total).fields)
 
-            writes = jax.vmap(apply)(to_id, from_id, cids, mean_stat)
+            writes = jax.vmap(step)(cids, mean_total)
             dead = cut(bucket[DEAD.name], span)
             out = dict(out)
             for name, written in writes.items():
@@ -624,73 +605,45 @@ def _batched_update_conn_of[GS](
         conns = tuple(
             bucket_update(bucket, index) for index, bucket in enumerate(state.conns)
         )
-        conns = tuple(
-            _swept(outgoing, mean_units, bucket, g, spans, index)
-            for index, bucket in enumerate(conns)
-        )
         return dataclasses.replace(state, conns=conns)
 
-    def mean_of_writes(state: NetworkState[GS], units_b: Columns) -> NetworkState[GS]:
-        batch = next(iter(units_b.values())).shape[0]
-        g = state.globals_
+    return update
 
-        def one_sample(units: Columns) -> tuple[Columns, ...]:
-            conns = tuple(
-                _swept(incoming, units, bucket, g, spans, index)
-                for index, bucket in enumerate(state.conns)
-            )
-            return tuple(
-                _swept(outgoing, units, bucket, g, spans, index)
-                for index, bucket in enumerate(conns)
-            )
 
-        # Average each floating column's per-sample *change* and add it back:
-        # a column the rule never writes, and every dead slot (keep-old
-        # merge), has an exact zero change and so stays bit-identical --
-        # averaging the absolute values would drift them by an ulp per step
-        # whenever (x + ... + x) / B != x in float32. Non-floating columns take
-        # sample 0's write (see make_step).
-        def deltas(conns: tuple[Columns, ...]) -> tuple[Columns, ...]:
-            return tuple(
-                {
-                    k: v - old[k]
-                    for k, v in bucket.items()
-                    if jnp.issubdtype(v.dtype, jnp.floating)
-                }
-                for bucket, old in zip(conns, state.conns, strict=True)
-            )
+def _require_floating_total(policy: object, total: Any) -> None:
+    """Refuse, under a batch, an update whose total is not all floating values.
 
-        first = one_sample(sample(units_b, jnp.int32(0)))
-        total = jax.lax.fori_loop(
-            1,
-            batch,
-            lambda b, acc: jax.tree.map(
-                jnp.add, acc, deltas(one_sample(sample(units_b, b)))
-            ),
-            deltas(first),
+    A batched step averages the totals over the batch, and the mean of a
+    boolean or an integer is not a value of its type. Runs while the step is
+    traced.
+
+    Args:
+        policy: the update policy, for the message.
+        total: one sample's totals, as `contribution` and `combine` leave them.
+    """
+    kinds = sorted(
+        {
+            str(leaf.dtype)
+            for leaf in jax.tree.leaves(total)
+            if not jnp.issubdtype(leaf.dtype, jnp.floating)
+        }
+    )
+    if kinds:
+        name = type(policy).__name__
+        _refuse(
+            f"{name}.contribution returns a value of type {', '.join(kinds)}, and "
+            f"the network is stepped with a batch. A batched step averages each "
+            f"weight's total over the batch, so every part of it must be floating. "
+            f"Return a float from {name}.contribution (1.0 and 0.0 for a flag), or "
+            f"step the network one sample at a time."
         )
-        conns = tuple(
-            {
-                **bucket,
-                **{
-                    k: (old[k] + d / jnp.float32(batch)).astype(old[k].dtype)
-                    for k, d in delta.items()
-                },
-            }
-            for bucket, old, delta in zip(first, state.conns, total, strict=True)
-        )
-        return dataclasses.replace(state, conns=conns)
-
-    if per_sample_fn is not None and incoming_batched_fn is not None:
-        return exact
-    return mean_of_writes
 
 
-def linear_input_field(conn_half: object, unit_half: object) -> FieldSpec[Any] | None:
+def linear_input_field(conn_half: object, unit_half: object) -> UnitField[Any] | None:
     """The unit field a pass is linear in, or None.
 
     A ForwardConnPolicy or BackwardConnPolicy may declare, structurally,
-    `linear_input`: a FieldSpec F such that its `map` is exactly
+    `linear_input`: a unit field F such that its `map` is exactly
     `WEIGHT * u[F, other]` (the source unit for forward, the destination for
     backward). When the unit half's `combine` is the additive monoid of one of
     `monoid.LINEAR_SEMIRINGS`, the pass's accumulation is a sparse matrix
@@ -703,11 +656,11 @@ def linear_input_field(conn_half: object, unit_half: object) -> FieldSpec[Any] |
         unit_half: The unit half of the same pass.
 
     Returns:
-        The declared FieldSpec when the pair qualifies, else None.
+        The declared field when the pair qualifies, else None.
     """
     field = getattr(conn_half, "linear_input", None)
     combine = getattr(unit_half, "combine", None)
-    if isinstance(field, FieldSpec) and any(
+    if isinstance(field, UnitField) and any(
         combine is semiring.add for semiring in monoid.LINEAR_SEMIRINGS
     ):
         return field
@@ -715,7 +668,7 @@ def linear_input_field(conn_half: object, unit_half: object) -> FieldSpec[Any] |
 
 
 def bucket_csr(
-    bucket: Columns, num_units: int, *, rows: FieldSpec[Any], cols: FieldSpec[Any]
+    bucket: Columns, num_units: int, *, rows: ConnField[Any], cols: ConnField[Any]
 ) -> jsparse.BCSR:
     """A `(num_units, num_units)` CSR view of one bucket's live edges.
 
@@ -868,8 +821,8 @@ def triton_bucket_product(
     x: Float[Array, "num_units batch"],
     num_units: int,
     *,
-    rows: FieldSpec[Any],
-    cols: FieldSpec[Any],
+    rows: ConnField[Any],
+    cols: ConnField[Any],
 ) -> Float[Array, "num_units batch"]:
     """`bucket_csr(...) @ x` as one edge-once Triton kernel (NVIDIA GPUs).
 
@@ -927,8 +880,8 @@ def xla_bucket_product(
     x: Float[Array, "num_units batch"],
     num_units: int,
     *,
-    rows: FieldSpec[Any],
-    cols: FieldSpec[Any],
+    rows: ConnField[Any],
+    cols: ConnField[Any],
 ) -> Float[Array, "num_units batch"]:
     """The same edge-once product in plain XLA, for any backend.
 
@@ -1015,8 +968,8 @@ def _product_over(
     x: jax.Array,
     runs: tuple[Span, ...],
     *,
-    rows: FieldSpec[Any],
-    cols: FieldSpec[Any],
+    rows: ConnField[Any],
+    cols: ConnField[Any],
 ) -> jax.Array | None:
     """A bucket's sparse product over the runs of slots that send.
 
@@ -1063,14 +1016,14 @@ def bucket_product(
     """
 
     def csr(
-        bucket: Columns, x: jax.Array, *, rows: FieldSpec[Any], cols: FieldSpec[Any]
+        bucket: Columns, x: jax.Array, *, rows: ConnField[Any], cols: ConnField[Any]
     ) -> jax.Array:
         full = bucket_csr(bucket, num_units, rows=rows, cols=cols) @ x
         product: jax.Array = full[:num_units]
         return product
 
     def edge_once(
-        bucket: Columns, x: jax.Array, *, rows: FieldSpec[Any], cols: FieldSpec[Any]
+        bucket: Columns, x: jax.Array, *, rows: ConnField[Any], cols: ConnField[Any]
     ) -> jax.Array:
         fn = triton_bucket_product if engine == "triton" else xla_bucket_product
         return fn(bucket, x, num_units, rows=rows, cols=cols)
@@ -1606,28 +1559,19 @@ def build_update_unit_phase[GS](
 def build_update_conn_phase[GS](
     net: type[Network[GS]], static: NetworkStatic
 ) -> Phase[GS]:
-    """Sweep every live conn twice: an incoming pass, then an outgoing pass.
+    """Update every live connection: a contribution each, then one step each.
 
-    `state.conns` is swept unconditionally bucket-by-bucket for each pass
-    (a 1-tuple in PIPELINE, one per source level in TOPOLOGICAL): unlike
-    forward/backward, this phase has no level structure of its own, it
-    just walks every live conn twice.
+    `state.conns` is swept bucket by bucket (a 1-tuple in PIPELINE, one per
+    source level in TOPOLOGICAL): unlike forward/backward, this phase has no
+    level structure of its own. Every connection's `contribution` and `step`
+    read the state as it was before the phase; an UpdateConnPolicy writes only
+    a ConnWrite for its own connection, so no connection sees another's write.
 
-    The two passes are sequenced across all buckets (every bucket's
-    incoming write is merged before any bucket's outgoing pass reads conn
-    state) so an edge's `outgoing` call observes that same edge's
-    `incoming` write already landed. UpdateConnPolicy writes only ConnWrite
-    (never a UnitWrite, the policies' Protocol), so no edge's write is ever
-    visible to a different edge's callback regardless of bucketing -- the
-    cross-bucket sequencing only matters for an edge observing its own
-    prior write, which per-bucket sequencing alone would already
-    guarantee; kept global (all incoming buckets, then all outgoing
-    buckets) as the simpler of the two equally-correct orderings.
-
-    When the update applies to some layers only (`phase_scopes`), each pass
-    sweeps those layers' runs of slots: a bucket with none is left alone, and
+    When the update applies to some layers only (`phase_scopes`), the sweep
+    covers those layers' runs of slots: a bucket with none is left alone, and
     a connection is still given its slot in the bucket. Several updates, each
-    on its own layers, run their incoming passes and then their outgoing ones.
+    on its own layers, run one after another; their runs do not overlap, so
+    the order does not matter.
 
     Type Args:
         GS: the user's global-state pytree, opaque to the framework.
@@ -1641,16 +1585,7 @@ def build_update_conn_phase[GS](
     """
     scopes = phase_scopes(net, static).update_conn
     assert scopes  # build_phases only calls this when set
-    # Every policy's incoming pass, then every policy's outgoing pass, each
-    # over its own runs of slots.
-    passes = [
-        (build(getattr(scope.policy, side)), scope.spans)
-        for side, build in (
-            ("incoming", build_incoming_conn_update),
-            ("outgoing", build_outgoing_conn_update),
-        )
-        for scope in scopes
-    ]
+    sweeps = [(build_conn_update(scope.policy), scope.spans) for scope in scopes]
 
     def update_conn_phase(
         state: NetworkState[GS], inputs: StepInputs
@@ -1658,7 +1593,7 @@ def build_update_conn_phase[GS](
         del inputs
         units, g = state.units, state.globals_
         conns = state.conns
-        for sweep, spans in passes:
+        for sweep, spans in sweeps:
             conns = tuple(
                 _swept(sweep, units, bucket, g, spans, index)
                 for index, bucket in enumerate(conns)
@@ -2202,34 +2137,27 @@ def plan_prune_fusion[GS](
             }
         uc = net.resolved().update_conn
         if uc is not None:
-            for rule in (uc.incoming, uc.outgoing):
+            # What `step` writes, traced with the total `contribution` returns.
+            def conn_write(
+                u: Columns,
+                c: Columns,
+                a: jax.Array,
+                b: jax.Array,
+                cid: jax.Array,
+                g_: Any,
+            ) -> Any:
+                c_view = ConnView(c)
+                total = uc.contribution(
+                    UnitView(u), UnitIdx(a), UnitIdx(b), c_view, ConnIdx(cid), g_
+                )
+                return dict(uc.step(c_view, ConnIdx(cid), g_, total).fields)
 
-                def conn_write(
-                    u: Columns,
-                    c: Columns,
-                    a: jax.Array,
-                    b: jax.Array,
-                    cid: jax.Array,
-                    g_: Any,
-                    rule: Any = rule,
-                ) -> Any:
-                    return dict(
-                        rule(
-                            UnitView(u),
-                            UnitIdx(a),
-                            UnitIdx(b),
-                            ConnView(c),
-                            ConnIdx(cid),
-                            g_,
-                        ).fields
-                    )
-
-                between |= {
-                    ("conn", k)
-                    for k in _write_keys(
-                        conn_write, units, conns0, scalar_i, scalar_i, scalar_i, g
-                    )
-                }
+            between |= {
+                ("conn", k)
+                for k in _write_keys(
+                    conn_write, units, conns0, scalar_i, scalar_i, scalar_i, g
+                )
+            }
         clash = sorted(name for _, name in reads & between)
         if clash:
             return PruneFusionPlan(
@@ -5446,7 +5374,7 @@ def build_add_conn_phase[GS](
                 elif spec.name in batched_init:
                     values[spec.name] = batched_init[spec.name].astype(spec.dtype)
                 else:
-                    # Not touched by ac.init: reset to the FieldSpec
+                    # Not touched by ac.init: reset to the field
                     # default rather than inheriting whatever a previous
                     # tenant (a conn tombstoned by this same step's
                     # prune_conn pass, or the builder's initial padding)

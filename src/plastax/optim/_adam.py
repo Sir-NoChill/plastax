@@ -29,25 +29,32 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array, Float
 
-from plastax._types import ACTIVATION, WEIGHT, ConnIdx, FieldSpec, UnitIdx
+from plastax._types import (
+    ACTIVATION,
+    WEIGHT,
+    ConnField,
+    ConnIdx,
+    UnitField,
+)
+from plastax.optim._contribution import GradientContribution
 from plastax.policies import Update
-from plastax.views import ConnView, ConnWrite, UnitView
+from plastax.views import ConnView, ConnWrite
 
 # Per-connection optimizer state (the "opt/" prefix namespaces optimizer columns
 # away from user fields); all default 0.0, so a fresh or regrown edge starts
 # with zero moments and t = 0 (its first update sees t = 1).
-_M: FieldSpec[np.float32] = FieldSpec.float32("opt/m")
-_V: FieldSpec[np.float32] = FieldSpec.float32("opt/v")
-_T: FieldSpec[np.float32] = FieldSpec.float32("opt/t")
+_M: ConnField[np.float32] = ConnField("opt/m", np.float32)
+_V: ConnField[np.float32] = ConnField("opt/v", np.float32)
+_T: ConnField[np.float32] = ConnField("opt/t", np.float32)
 
 
 @dataclasses.dataclass(frozen=True)
-class _AdamUpdateConn:
+class _AdamUpdateConn(GradientContribution):
     """UpdateConnPolicy applying one Adam(W) step per connection.
 
-    Reads and rewrites the three state columns alongside the weight, all from
-    the destination's perspective, so ``outgoing`` is a no-op. ``g`` is typed
-    ``object`` so one instance satisfies ``UpdateConnPolicy[GS]`` for every ``GS``.
+    Each use contributes its gradient, the uses are summed, and `step` reads
+    and rewrites the three state columns alongside the weight. ``g`` is typed
+    ``object`` so one instance serves a network of any global state.
 
     Attributes:
         lr: the learning rate.
@@ -55,7 +62,6 @@ class _AdamUpdateConn:
         b2: second-moment decay (beta2).
         eps: denominator epsilon, added outside the sqrt.
         weight_decay: decoupled weight decay (0 for plain Adam).
-        grad_field: the unit field carrying dL/dz at the destination unit.
         m: the per-connection first-moment column.
         v: the per-connection second-moment column.
         t: the per-connection step-count column.
@@ -66,101 +72,30 @@ class _AdamUpdateConn:
     b2: float
     eps: float
     weight_decay: float
-    grad_field: FieldSpec[np.float32]
-    m: FieldSpec[np.float32]
-    v: FieldSpec[np.float32]
-    t: FieldSpec[np.float32]
+    m: ConnField[np.float32]
+    v: ConnField[np.float32]
+    t: ConnField[np.float32]
 
-    def incoming(
-        self,
-        u: UnitView,
-        dst: UnitIdx,
-        src: UnitIdx,
-        c: ConnView,
-        cid: ConnIdx,
-        g: object,
+    def step(
+        self, c: ConnView, cid: ConnIdx, g: object, total: Float[Array, ""]
     ) -> ConnWrite:
         """Advance the moments and step the weight by the bias-corrected update.
 
         Args:
-            u: the unit view.
-            dst: index of the destination unit.
-            src: index of the source unit.
             c: the connection view.
             cid: index of the connection.
             g: the global state (unused).
+            total: the weight's gradient, summed over its uses.
 
         Returns:
             The ConnWrite updating this connection's weight and Adam state.
         """
         del g
-        return self._step(c, cid, self._grad(u, dst, src))
-
-    def per_sample(
-        self,
-        u: UnitView,
-        dst: UnitIdx,
-        src: UnitIdx,
-        c: ConnView,
-        cid: ConnIdx,
-        g: object,
-    ) -> Float[Array, ""]:
-        """This sample's gradient ``dL/dz[dst] * activation[src]``.
-
-        The batched step averages it over the batch and hands the mean to
-        `incoming_batched`, so a batched step is one optimizer step on the
-        batch-mean gradient.
-
-        Args:
-            u: the unit view (one sample's unit state).
-            dst: index of the destination unit.
-            src: index of the source unit.
-            c: the connection view.
-            cid: index of the connection.
-            g: the global state (unused).
-
-        Returns:
-            The per-connection gradient for this sample.
-        """
-        del c, cid, g
-        return self._grad(u, dst, src)
-
-    def incoming_batched(
-        self,
-        u: UnitView,
-        dst: UnitIdx,
-        src: UnitIdx,
-        c: ConnView,
-        cid: ConnIdx,
-        g: object,
-        stat: Float[Array, ""],
-    ) -> ConnWrite:
-        """Apply one optimizer step with the batch-mean gradient `stat`.
-
-        Args:
-            u: the unit view (batch-mean unit state; unused).
-            dst: index of the destination unit.
-            src: index of the source unit.
-            c: the connection view.
-            cid: index of the connection.
-            g: the global state (unused).
-            stat: the batch mean of `per_sample`.
-
-        Returns:
-            The ConnWrite for this connection.
-        """
-        del u, dst, src, g
-        return self._step(c, cid, stat)
-
-    def _grad(self, u: UnitView, dst: UnitIdx, src: UnitIdx) -> Float[Array, ""]:
-        return u[self.grad_field, dst] * u[ACTIVATION, src]
-
-    def _step(self, c: ConnView, cid: ConnIdx, grad: Float[Array, ""]) -> ConnWrite:
         weight = c[WEIGHT, cid]
         step = c[self.t, cid] + jnp.float32(1.0)
-        m = jnp.float32(self.b1) * c[self.m, cid] + jnp.float32(1.0 - self.b1) * grad
+        m = jnp.float32(self.b1) * c[self.m, cid] + jnp.float32(1.0 - self.b1) * total
         v = jnp.float32(self.b2) * c[self.v, cid] + jnp.float32(1.0 - self.b2) * (
-            grad * grad
+            total * total
         )
         m_hat = m / (jnp.float32(1.0) - jnp.float32(self.b1) ** step)
         v_hat = v / (jnp.float32(1.0) - jnp.float32(self.b2) ** step)
@@ -171,31 +106,6 @@ class _AdamUpdateConn:
         return ConnWrite.of(
             (WEIGHT, weight - update), (self.m, m), (self.v, v), (self.t, step)
         )
-
-    def outgoing(
-        self,
-        u: UnitView,
-        src: UnitIdx,
-        dst: UnitIdx,
-        c: ConnView,
-        cid: ConnIdx,
-        g: object,
-    ) -> ConnWrite:
-        """Return an empty write; Adam does all its work in the incoming pass.
-
-        Args:
-            u: the unit view.
-            src: index of the source unit.
-            dst: index of the destination unit.
-            c: the connection view.
-            cid: index of the connection.
-            g: the global state (unused).
-
-        Returns:
-            An empty ConnWrite.
-        """
-        del u, src, dst, c, cid, g
-        return ConnWrite.of()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -210,7 +120,9 @@ class Adam:
 
     Attributes:
         lr: the learning rate.
-        grad_field: the unit field a Network's backward pass writes dL/dz into.
+        grad: the unit field a Network's backward pass writes dL/dz into.
+        input: the unit field read at the source unit; defaults to
+            `px.ACTIVATION`, which is backpropagation.
         b1: first-moment decay (beta1).
         b2: second-moment decay (beta2).
         eps: denominator epsilon, added outside the sqrt.
@@ -221,13 +133,14 @@ class Adam:
     """
 
     lr: float
-    grad_field: FieldSpec[np.float32]
+    grad: UnitField[np.float32]
+    input: UnitField[np.float32] = ACTIVATION
     b1: float = 0.9
     b2: float = 0.999
     eps: float = 1e-8
     weight_decay: float = 0.0
-    conn_fields: tuple[FieldSpec[np.generic], ...] = (_M, _V, _T)
-    unit_fields: tuple[FieldSpec[np.generic], ...] = ()
+    conn_fields: tuple[ConnField[np.generic], ...] = (_M, _V, _T)
+    unit_fields: tuple[UnitField[np.generic], ...] = ()
     needs_step_counter: bool = False
 
     def update(self) -> Update[object]:
@@ -239,23 +152,25 @@ class Adam:
         """
         return Update(
             conn=_AdamUpdateConn(
-                self.lr,
-                self.b1,
-                self.b2,
-                self.eps,
-                self.weight_decay,
-                self.grad_field,
-                _M,
-                _V,
-                _T,
+                grad=self.grad,
+                input=self.input,
+                lr=self.lr,
+                b1=self.b1,
+                b2=self.b2,
+                eps=self.eps,
+                weight_decay=self.weight_decay,
+                m=_M,
+                v=_V,
+                t=_T,
             )
         )
 
 
 def adam(
     lr: float,
-    grad_field: FieldSpec[np.float32],
+    grad: UnitField[np.float32],
     *,
+    input: UnitField[np.float32] = ACTIVATION,
     b1: float = 0.9,
     b2: float = 0.999,
     eps: float = 1e-8,
@@ -264,9 +179,11 @@ def adam(
 
     Args:
         lr: the learning rate.
-        grad_field: the unit field carrying dL/dz at the destination unit --
+        grad: the unit field carrying dL/dz at the destination unit --
             the field a Network's backward pass writes (e.g. `mlp_xor`'s
             ``grad_pre_act``).
+        input: the unit field read at the source unit; defaults to
+            `px.ACTIVATION`, which is backpropagation.
         b1: first-moment decay (beta1); defaults to 0.9.
         b2: second-moment decay (beta2); defaults to 0.999.
         eps: denominator epsilon added outside the sqrt; defaults to 1e-8.
@@ -274,13 +191,14 @@ def adam(
     Returns:
         An Adam optimizer bundle.
     """
-    return Adam(lr=lr, grad_field=grad_field, b1=b1, b2=b2, eps=eps)
+    return Adam(lr=lr, grad=grad, input=input, b1=b1, b2=b2, eps=eps)
 
 
 def adamw(
     lr: float,
-    grad_field: FieldSpec[np.float32],
+    grad: UnitField[np.float32],
     *,
+    input: UnitField[np.float32] = ACTIVATION,
     weight_decay: float = 1e-4,
     b1: float = 0.9,
     b2: float = 0.999,
@@ -290,7 +208,9 @@ def adamw(
 
     Args:
         lr: the learning rate.
-        grad_field: the unit field carrying dL/dz at the destination unit.
+        grad: the unit field carrying dL/dz at the destination unit.
+        input: the unit field read at the source unit; defaults to
+            `px.ACTIVATION`, which is backpropagation.
         weight_decay: decoupled weight-decay coefficient; defaults to 1e-4.
         b1: first-moment decay (beta1); defaults to 0.9.
         b2: second-moment decay (beta2); defaults to 0.999.
@@ -300,5 +220,11 @@ def adamw(
         An Adam optimizer bundle configured with decoupled weight decay.
     """
     return Adam(
-        lr=lr, grad_field=grad_field, b1=b1, b2=b2, eps=eps, weight_decay=weight_decay
+        lr=lr,
+        grad=grad,
+        input=input,
+        b1=b1,
+        b2=b2,
+        eps=eps,
+        weight_decay=weight_decay,
     )

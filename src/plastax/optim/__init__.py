@@ -23,7 +23,7 @@ from typing import Protocol, runtime_checkable
 
 import numpy as np
 
-from plastax._types import FieldSpec
+from plastax._types import ConnField, UnitField
 from plastax.optim._adam import Adam, adam, adamw
 from plastax.optim._momentum import Momentum, momentum
 from plastax.optim._rmsprop import RMSProp, rmsprop
@@ -53,16 +53,16 @@ class Optimizer(Protocol):
     outside the optimizer needs to name its state.
 
     Attributes:
-        conn_fields: The per-connection FieldSpecs (any numpy dtype) the
+        conn_fields: The per-connection `ConnField`s (any numpy dtype) the
             optimizer reads and writes for its own state (empty for a stateless
-            rule like SGD). Each FieldSpec's ``default`` is also the value a
+            rule like SGD). Each field's ``default`` is also the value a
             regrown connection's state initializes to: the add_conn phase resets
             a new edge's untouched fields to their default, so a stateful
             optimizer wired with a growth policy (ScoreAddConnPolicy or
             ProposeAddConnPolicy) zeroes its moments on
             regrow automatically (RigL behaviour). Growth policies write WEIGHT
             and their own fields only, never optimizer columns.
-        unit_fields: The per-unit FieldSpecs the optimizer keeps for its own
+        unit_fields: The per-unit `UnitField`s the optimizer keeps for its own
             state (empty for every shipped optimizer). An optimizer with unit
             state supplies the `unit` half of its update to write it.
         needs_step_counter: Whether the rule needs a step counter in the
@@ -71,8 +71,8 @@ class Optimizer(Protocol):
             for all of them; it is reserved for a future globals-based counter.
     """
 
-    conn_fields: tuple[FieldSpec[np.generic], ...]
-    unit_fields: tuple[FieldSpec[np.generic], ...]
+    conn_fields: tuple[ConnField[np.generic], ...]
+    unit_fields: tuple[UnitField[np.generic], ...]
     needs_step_counter: bool
 
     def update(self) -> Update[object]:

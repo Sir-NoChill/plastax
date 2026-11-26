@@ -11,6 +11,28 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 
 ### Changed
 
+- **Breaking:** `FieldSpec` is replaced by two kinds of field, `UnitField` and
+  `ConnField`. The type is given once, in the subscript or as an argument:
+  `px.UnitField[np.float32]("grad", default=0.0)` or
+  `px.UnitField("grad", np.float32, default=0.0)`; `default` is keyword-only
+  and `FieldSpec.float32`, `.int32`, `.boolean` and `.field` are gone. A unit
+  view and `UnitWrite.of` take unit fields only, a connection view and
+  `ConnWrite.of` connection fields only, and `extra_unit_fields`,
+  `extra_conn_fields` and an optimizer's `unit_fields` and `conn_fields` refuse
+  a field of the other kind when the network class is defined.
+- **Breaking:** `policies.UpdateConnPolicy` is a contribution, a combine and a
+  step: `contribution(u, dst, src, c, cid, g)` is called for every use of a
+  weight, `combine` (a monoid, `sum_` by default) reduces the uses, and
+  `step(c, cid, g, total)` is called once per weight and returns the write.
+  `incoming` and `outgoing` are gone, and with them the second pass of the
+  update phase; `step` reads no units. The optional `per_sample` and
+  `incoming_batched` are gone too: a batched step averages every policy's
+  totals over the batch and calls `step` once, so the "mean of writes"
+  reduction no longer exists, and a total that is not floating is refused
+  under a batch.
+- **Breaking:** the optimizers' `grad_field` argument and attribute is `grad`.
+  They gain `input=`, the unit field read at the source of a connection, which
+  defaults to `px.ACTIVATION`.
 - **Breaking:** a network declares its behaviour by phase, each phase a pair
   with a `conn` half and a `unit` half: `forward = policies.Forward(conn=,
   unit=)`, `backward = policies.Backward(...)`, `update = policies.Update(...)`,

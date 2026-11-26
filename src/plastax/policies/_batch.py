@@ -12,7 +12,7 @@ import numpy as np
 from plastax._types import (
     LEVEL,
     PRUNED,
-    FieldSpec,
+    UnitField,
 )
 
 
@@ -55,7 +55,7 @@ class BatchReductionPolicy(Protocol):
     0 of every other one.
     """
 
-    def reduction(self, field: FieldSpec[Any]) -> Reduction | None:
+    def reduction(self, field: UnitField[Any]) -> Reduction | None:
         """Return how `field` is reduced over the batch.
 
         Args:
@@ -85,18 +85,18 @@ class FieldReductions:
             reduction) pairs in declaration order.
 
     Raises:
-        TypeError: if a key is not a FieldSpec or a value is not a Reduction.
+        TypeError: if a key is not a UnitField or a value is not a Reduction.
         ValueError: if two declared fields share a name.
     """
 
-    fields: tuple[tuple[FieldSpec[Any], Reduction], ...]
+    fields: tuple[tuple[UnitField[Any], Reduction], ...]
 
-    def __init__(self, fields: Mapping[FieldSpec[Any], Reduction]) -> None:
+    def __init__(self, fields: Mapping[UnitField[Any], Reduction]) -> None:
         pairs = tuple(fields.items())
         names: set[str] = set()
         for spec, red in pairs:
-            if not isinstance(spec, FieldSpec):
-                raise TypeError(f"FieldReductions: {spec!r} is not a FieldSpec")
+            if not isinstance(spec, UnitField):
+                raise TypeError(f"FieldReductions: {spec!r} is not a UnitField")
             if not isinstance(red, Reduction):
                 raise TypeError(
                     f"FieldReductions: {spec.name!r} maps to {red!r}, not a Reduction"
@@ -106,7 +106,7 @@ class FieldReductions:
             names.add(spec.name)
         object.__setattr__(self, "fields", pairs)
 
-    def reduction(self, field: FieldSpec[Any]) -> Reduction | None:
+    def reduction(self, field: UnitField[Any]) -> Reduction | None:
         """Return the declared reduction of `field`, or None when undeclared.
 
         Args:
@@ -132,7 +132,7 @@ class MeanFloatFirstRest:
     way to keep that behaviour.
     """
 
-    def reduction(self, field: FieldSpec[Any]) -> Reduction:
+    def reduction(self, field: UnitField[Any]) -> Reduction:
         """Return MEAN for a floating column and FIRST for any other.
 
         Args:
@@ -153,7 +153,7 @@ _STRUCTURAL_UNIT_FIELDS = frozenset({LEVEL.name, PRUNED.name})
 
 
 def batch_written_reduction(
-    policy: BatchReductionPolicy, field: FieldSpec[Any], *, where: str
+    policy: BatchReductionPolicy, field: UnitField[Any], *, where: str
 ) -> Reduction:
     """Return the reduction of a column a per-sample phase writes, or raise.
 

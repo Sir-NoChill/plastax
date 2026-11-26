@@ -19,11 +19,9 @@ one-shot compositions of these two primitives (identity accumulator in,
 finalize every live unit); phases.py's topological walk composes them
 directly across the bucket loop instead.
 
-`_build_conn_update` and `build_incoming_conn_update`/
-`build_outgoing_conn_update` are a pair of primitives for connection
-updates, mirroring `_accumulate_into` + `build_forward_accumulate`/
-`build_backward_accumulate`'s private-core-plus-two-directional-wrappers
-shape. Unlike the forward/backward accumulate, a connection write targets
+`build_conn_update` is the primitive for connection updates: a contribution
+per connection, `reduce_over_uses` over each weight's uses, and one step per
+weight. Unlike the forward/backward accumulate, a connection write targets
 only the writing edge's own row (never an aggregation across edges into a
 shared unit-indexed accumulator), so there is no segment_reduce and no
 out-of-bounds null-slot scatter to perform; the dead-conn "drop" is a
@@ -42,16 +40,17 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array, Bool
 
-from plastax._types import DEAD, FROM_ID, TO_ID, ConnIdx, FieldSpec, UnitIdx
+from plastax._types import DEAD, FROM_ID, TO_ID, ConnField, ConnIdx, UnitIdx
 from plastax.monoid import Monoid, MonoidTree
 from plastax.policies import (
     BackwardConnPolicy,
     BackwardUnitPolicy,
     ForwardConnPolicy,
     ForwardUnitPolicy,
+    UpdateConnPolicy,
 )
 from plastax.state import Columns, Span, cut, live_unit_mask, put
-from plastax.views import ConnView, ConnWrite, UnitView, UnitWrite
+from plastax.views import ConnView, UnitView, UnitWrite
 
 # Module-scoped (not PEP 695) so it stays free inside the type aliases below;
 # the builders each shadow it with their own PEP 695 [GS] locally.
@@ -69,8 +68,6 @@ type FinalizeMask = Bool[Array, " num_units"]
 # (units, acc, globals, finalize_mask) -> (updated units, acc with finalized
 # units reset to identity)
 ApplyFn = Callable[[Columns, Any, GS, FinalizeMask], tuple[Columns, Any]]
-# (u, first_id, second_id, c, cid, globals) -> that edge's conn field writes
-ConnUpdateFn = Callable[[UnitView, UnitIdx, UnitIdx, ConnView, ConnIdx, GS], ConnWrite]
 # (units, bucket_conns, globals, spans=None) -> that bucket's conns, with the
 # live rows of the spans updated; None for every row. Written with `...`
 # because the last argument is optional.
@@ -127,8 +124,8 @@ def _accumulate_into[GS](
     *,
     num_units: int,
     indices_are_sorted: bool,
-    target_col: FieldSpec[Any],
-    other_col: FieldSpec[Any],
+    target_col: ConnField[Any],
+    other_col: ConnField[Any],
     shard_axis: str | None = None,
 ) -> AccumulateFn:
     """Fold one bucket's live edges into a carried-in per-unit accumulator.
@@ -571,31 +568,50 @@ def materialize_acc_columns(combine: MonoidTree, num_units: int) -> Columns:
     return columns
 
 
-def _build_conn_update[GS](
-    update_fn: ConnUpdateFn[GS],
-    *,
-    first_col: FieldSpec[Any],
-    second_col: FieldSpec[Any],
-) -> ConnUpdateSweep:
-    """Run one vmapped conn-update pass over a bucket's live edges.
+def reduce_over_uses(combine: MonoidTree, totals: Any) -> Any:
+    """Reduce the contributions of each weight's uses to the weight's total.
 
-    Shared by the incoming direction (first_col=TO_ID, second_col=FROM_ID)
-    and the outgoing direction (first_col=FROM_ID, second_col=TO_ID):
-    every conn in the bucket gets one vmapped `update_fn` call, live rows
-    merged back into this bucket's own columns. `update_fn`'s first
-    unit-id argument matches each direction's own calling convention.
+    Every weight is used by exactly one connection today, so a weight's total
+    is its one contribution and `totals` is returned unchanged. A weight shared
+    between connections is reduced here, by `combine`, over its uses.
 
-    No segment_reduce: a connection write targets only the writing edge's
-    own row (never a cross-edge aggregation into a unit-indexed
-    accumulator, unlike `_accumulate_into`), so a dead conn's write is
-    dropped by a plain keep-old merge rather than an out-of-bounds
-    null-slot scatter -- the degenerate case of the same discipline.
+    Args:
+        combine: the update policy's tree of monoids.
+        totals: the contributions, one per connection.
+
+    Returns:
+        The totals, one per weight.
+    """
+    del combine
+    return totals
+
+
+def build_conn_update[GS](policy: UpdateConnPolicy[Any, GS]) -> ConnUpdateSweep:
+    """Build one bucket's connection-update pass for one update policy.
+
+    Every connection in the bucket's spans gets one `contribution` call, the
+    contributions are reduced over each weight's uses (`reduce_over_uses`), and
+    every weight gets one `step` call with its total. Live rows are merged
+    back into the bucket's own columns.
+
+    No segment_reduce onto units: a connection write targets only the writing
+    edge's own row, so a dead conn's write is dropped by a plain keep-old
+    merge rather than an out-of-bounds null-slot scatter.
 
     The returned sweep takes `spans`, the runs of slots it is to update, or
-    None for the whole bucket. `update_fn` is called for the slots of the spans
+    None for the whole bucket. The policy is called for the slots of the spans
     only, with each connection's slot in the bucket as its `cid` and a view of
     the whole bucket, so a policy is given the same index whether or not its
     phase covers the bucket.
+
+    Type Args:
+        GS: Global-state type threaded through the policy.
+
+    Args:
+        policy: The update policy: `contribution`, `combine` and `step`.
+
+    Returns:
+        Sweep function updating one bucket's live connection rows.
     """
 
     def update_bucket(
@@ -606,62 +622,27 @@ def _build_conn_update[GS](
     ) -> Columns:
         u_view = UnitView(units)
         c_view = ConnView(bucket_conns)
-        first_id = bucket_conns[first_col.name]
-        second_id = bucket_conns[second_col.name]
+        to_id = bucket_conns[TO_ID.name]
+        from_id = bucket_conns[FROM_ID.name]
         dead = bucket_conns[DEAD.name]
 
-        def per_edge(
-            first: jax.Array, second: jax.Array, cid: jax.Array
-        ) -> dict[str, jax.Array]:
-            write = update_fn(
-                u_view, UnitIdx(first), UnitIdx(second), c_view, ConnIdx(cid), g
+        def contribution(dst: jax.Array, src: jax.Array, cid: jax.Array) -> Any:
+            return policy.contribution(
+                u_view, UnitIdx(dst), UnitIdx(src), c_view, ConnIdx(cid), g
             )
-            return dict(write.fields)
+
+        def step(cid: jax.Array, total: Any) -> dict[str, jax.Array]:
+            return dict(policy.step(c_view, ConnIdx(cid), g, total).fields)
 
         new_conns: Columns = dict(bucket_conns)
-        for span in ((0, first_id.shape[0]),) if spans is None else spans:
-            batched_writes = jax.vmap(per_edge)(
-                cut(first_id, span), cut(second_id, span), jnp.arange(*span)
-            )
-            for name, written in batched_writes.items():
+        for span in ((0, to_id.shape[0]),) if spans is None else spans:
+            cids = jnp.arange(*span)
+            totals = jax.vmap(contribution)(cut(to_id, span), cut(from_id, span), cids)
+            totals = reduce_over_uses(policy.combine, totals)
+            writes = jax.vmap(step)(cids, totals)
+            for name, written in writes.items():
                 kept = jnp.where(cut(dead, span), cut(new_conns[name], span), written)
                 new_conns[name] = put(new_conns[name], span, kept)
         return new_conns
 
     return update_bucket
-
-
-def build_incoming_conn_update[GS](
-    update_fn: ConnUpdateFn[GS],
-) -> ConnUpdateSweep:
-    """Build one bucket's incoming connection-update pass.
-
-    Type Args:
-        GS: Global-state type threaded through the update function.
-
-    Args:
-        update_fn: Function computing one edge's connection field writes,
-            called with the destination unit id first, source id second.
-
-    Returns:
-        Sweep function updating one bucket's live connection rows.
-    """
-    return _build_conn_update(update_fn, first_col=TO_ID, second_col=FROM_ID)
-
-
-def build_outgoing_conn_update[GS](
-    update_fn: ConnUpdateFn[GS],
-) -> ConnUpdateSweep:
-    """Build one bucket's outgoing connection-update pass.
-
-    Type Args:
-        GS: Global-state type threaded through the update function.
-
-    Args:
-        update_fn: Function computing one edge's connection field writes,
-            called with the source unit id first, destination id second.
-
-    Returns:
-        Sweep function updating one bucket's live connection rows.
-    """
-    return _build_conn_update(update_fn, first_col=FROM_ID, second_col=TO_ID)

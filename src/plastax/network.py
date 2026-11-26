@@ -20,9 +20,10 @@ from plastax._types import (
     PRUNED,
     TO_ID,
     WEIGHT,
-    FieldSpec,
+    ConnField,
     Propagation,
     ShardSpec,
+    UnitField,
 )
 from plastax.monoid import LINEAR_SEMIRINGS, Monoid
 from plastax.optim import Optimizer
@@ -79,14 +80,14 @@ class Resolved[GS]:
         conn_fields: the connection fields beyond the builtin ones, likewise.
     """
 
-    update_conn: UpdateConnPolicy[GS] | None
+    update_conn: UpdateConnPolicy[Any, GS] | None
     update_unit: UpdateUnitPolicy[GS] | None
     prune_conn: PruneConnPolicy[GS] | None
     prune_unit: PruneUnitPolicy[GS] | None
     grow_conn: ScoreAddConnPolicy[GS] | ProposeAddConnPolicy[GS] | None
     grow_unit: AddUnitPolicy[GS] | None
-    unit_fields: tuple[FieldSpec[np.generic], ...]
-    conn_fields: tuple[FieldSpec[np.generic], ...]
+    unit_fields: tuple[UnitField[np.generic], ...]
+    conn_fields: tuple[ConnField[np.generic], ...]
 
 
 class Network[GS]:
@@ -182,8 +183,8 @@ class Network[GS]:
     grow: Grow[GS] | None = None
     reset_global: ResetGlobalPolicy[GS] | None = None
 
-    extra_unit_fields: tuple[FieldSpec[np.generic], ...] = ()
-    extra_conn_fields: tuple[FieldSpec[np.generic], ...] = ()
+    extra_unit_fields: tuple[UnitField[np.generic], ...] = ()
+    extra_conn_fields: tuple[ConnField[np.generic], ...] = ()
     propagation: Propagation = Propagation.TOPOLOGICAL
     kahn_max_depth: int | None = None
     sharding: ShardSpec | None = None
@@ -772,7 +773,7 @@ def _validate_loss(cls: type[Network[Any]], loss: object) -> None:
         )
     seed: object = loss.seed_field
     unit_fields = (ACTIVATION, *cls.resolved().unit_fields)
-    if not isinstance(seed, FieldSpec) or seed not in unit_fields:
+    if not isinstance(seed, UnitField) or seed not in unit_fields:
         raise TypeError(
             f"{cls.__name__}.loss.seed_field must be one of the network's unit "
             f"columns (ACTIVATION, an extra_unit_fields entry or an optimizer "
@@ -782,6 +783,43 @@ def _validate_loss(cls: type[Network[Any]], loss: object) -> None:
         raise TypeError(
             f"{cls.__name__}.loss.seed_field {seed.name!r} must be a float "
             f"column; got dtype {seed.dtype}"
+        )
+
+
+def _refuse_wrong_field_kinds(
+    where: str, fields: tuple[object, ...], unit: bool
+) -> None:
+    """Refuse an entry of a field list that is not a field of the list's kind.
+
+    Args:
+        where: the list as the user wrote it, such as `Net.extra_conn_fields`.
+        fields: the list's value.
+        unit: whether the list takes unit fields; connection fields if not.
+
+    Raises:
+        BuildError: if an entry is not a `UnitField` or a `ConnField`, or is a
+            field of the other kind.
+    """
+    # Imported here: plastax.layers imports this module.
+    from plastax.layers import BuildError
+
+    attr = where.rsplit(".", 1)[-1]
+    if unit:
+        kind, other, expected = UnitField, ConnField, "unit fields"
+        given_other, other_attr = "a connection field", attr.replace("unit", "conn")
+    else:
+        kind, other, expected = ConnField, UnitField, "connection fields"
+        given_other, other_attr = "a unit field", attr.replace("conn", "unit")
+    for field in fields:
+        if isinstance(field, kind):
+            continue
+        if isinstance(field, other):
+            given, fix = given_other, f"list it in {other_attr}"
+        else:
+            given = "not a field"
+            fix = f"declare it as px.{kind.__name__}(name, dtype)"
+        raise BuildError(
+            f"{where} holds {field!r}, {given}. {attr} takes {expected}; {fix}."
         )
 
 
@@ -825,6 +863,9 @@ def _validate_traits(cls: type[Network[Any]]) -> None:
         cls: the Network subclass to validate.
 
     Raises:
+        BuildError: if a field list (`extra_unit_fields`, `extra_conn_fields`,
+            the optimizer's `unit_fields` or `conn_fields`) holds a field of
+            the other kind or an entry that is not a field.
         TypeError: if `forward` is missing, a pass is neither a pair nor one
             object with both halves, a configured policy does not satisfy its
             protocol, or `optimizer` and `update` supply the same half.
@@ -863,9 +904,22 @@ def _validate_traits(cls: type[Network[Any]]) -> None:
             f"{cls.__name__}.optimizer must satisfy plastax.optim.Optimizer "
             f"(conn_fields, unit_fields, update); got {cls.optimizer!r}"
         )
+    # Before the first `resolved()`, which builds a `Resolved` from these lists.
+    name, opt = cls.__name__, cls.optimizer
+    _refuse_wrong_field_kinds(f"{name}.extra_unit_fields", cls.extra_unit_fields, True)
+    _refuse_wrong_field_kinds(f"{name}.extra_conn_fields", cls.extra_conn_fields, False)
+    if opt is not None:
+        prefix = f"{name}.optimizer ({type(opt).__name__})"
+        _refuse_wrong_field_kinds(f"{prefix}.unit_fields", opt.unit_fields, True)
+        _refuse_wrong_field_kinds(f"{prefix}.conn_fields", opt.conn_fields, False)
     resolved = cls.resolved()
     slots: tuple[tuple[str, object, type, str], ...] = (
-        ("update conn", resolved.update_conn, UpdateConnPolicy, "incoming, outgoing"),
+        (
+            "update conn",
+            resolved.update_conn,
+            UpdateConnPolicy,
+            "combine, contribution, step",
+        ),
         ("update unit", resolved.update_unit, UpdateUnitPolicy, "update"),
         ("prune.conn", resolved.prune_conn, PruneConnPolicy, "predicate"),
         ("prune.unit", resolved.prune_unit, PruneUnitPolicy, "predicate"),
@@ -946,7 +1000,7 @@ def _validate_batch_reduction(cls: type[Network[Any]]) -> None:
             f"{cls.__name__}.batch_reduction must satisfy BatchReductionPolicy "
             f"(reduction); got {policy!r}"
         )
-    unit_fields: tuple[FieldSpec[Any], ...] = (
+    unit_fields: tuple[UnitField[Any], ...] = (
         ACTIVATION,
         LEVEL,
         *((PRUNED,) if cls.unit_capacity is not None else ()),

@@ -24,9 +24,10 @@ from plastax._types import (
     PRUNED,
     TO_ID,
     WEIGHT,
-    FieldSpec,
+    ConnField,
     Propagation,
     ShardSpec,
+    UnitField,
 )
 from plastax.distributed import _addressable_window, _place, _shardings_for_spec
 from plastax.network import Network, reject_sharded_unit_lifecycle
@@ -34,7 +35,7 @@ from plastax.state import Columns, Layout, NetworkState, NetworkStatic, Run
 from plastax.topology import Topology
 
 # Values a caller may pass into add_unit/add_conn **kwargs, widened with the
-# numpy-scalar FieldSpec.default that fills in unset fields (kept private to
+# numpy-scalar field default that fills in unset fields (kept private to
 # the module).
 FieldValue = float | int | bool | np.generic
 
@@ -59,7 +60,7 @@ class BlockSpan:
 
 
 def _window_column(
-    spec: FieldSpec[np.generic],
+    spec: ConnField[np.generic],
     order: np.ndarray,
     slots: np.ndarray | None,
     w_lo: int,
@@ -115,13 +116,13 @@ class NetworkBuilder[GS]:
         self.globals_ = globals_
         # PRUNED (unit-slot liveness) exists only when the net declares a
         # unit capacity, so a net without one keeps its exact column layout.
-        self._unit_fields: tuple[FieldSpec[np.generic], ...] = (
+        self._unit_fields: tuple[UnitField[np.generic], ...] = (
             ACTIVATION,
             LEVEL,
             *((PRUNED,) if net.unit_capacity is not None else ()),
             *net.resolved().unit_fields,
         )
-        self._conn_fields: tuple[FieldSpec[np.generic], ...] = (
+        self._conn_fields: tuple[ConnField[np.generic], ...] = (
             FROM_ID,
             TO_ID,
             DEAD,
@@ -132,12 +133,12 @@ class NetworkBuilder[GS]:
         # pruned from the unit capacity, never user-settable; from_id/to_id/
         # dead are add_conn's positional args and derived tombstone state, not
         # settable via **field_values.
-        self._settable_unit_fields: dict[str, FieldSpec[np.generic]] = {
+        self._settable_unit_fields: dict[str, UnitField[np.generic]] = {
             spec.name: spec
             for spec in self._unit_fields
             if spec.name not in (LEVEL.name, PRUNED.name)
         }
-        self._settable_conn_fields: dict[str, FieldSpec[np.generic]] = {
+        self._settable_conn_fields: dict[str, ConnField[np.generic]] = {
             spec.name: spec
             for spec in self._conn_fields
             if spec.name not in (FROM_ID.name, TO_ID.name, DEAD.name)

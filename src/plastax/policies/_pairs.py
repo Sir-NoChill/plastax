@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+from typing import Any
 
 from plastax.policies._conn import (
     BackwardConnPolicy,
@@ -189,7 +190,7 @@ class Update[GS]:
         unit: the unit update policy, likewise.
     """
 
-    conn: UpdateConnPolicy[GS] | Inherit | None = INHERIT
+    conn: UpdateConnPolicy[Any, GS] | Inherit | None = INHERIT
     unit: UpdateUnitPolicy[GS] | Inherit | None = INHERIT
 
     def __post_init__(self) -> None:

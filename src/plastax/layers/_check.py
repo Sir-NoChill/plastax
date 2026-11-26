@@ -34,8 +34,8 @@ from plastax._types import (
     TO_ID,
     WEIGHT,
     ConnIdx,
-    FieldSpec,
     UnitIdx,
+    _Field,
 )
 from plastax.layers._module import _show
 from plastax.layers._policies import ConnPolicies, UnitPolicies
@@ -54,16 +54,17 @@ class Fault:
 
     Attributes:
         kind: What is wrong. `accumulator`: a `map` and a `combine` disagree.
+            `total`: an update's `contribution` and its own `combine` disagree.
             `write`: a policy writes a value its field cannot hold, or a field
             the element does not have. `field`: a field is written under
             another field's name. `trace`: a policy could not be traced at all.
         where: The layer and the phase, as `middle.weight, backward`; `the
             network` for a policy no layer overrides.
-        policy: The class and method at fault, as `DeepRUpdate.incoming`.
+        policy: The class and method at fault, as `DeepRUpdate.step`.
         message: What was given against what was expected, and what to do.
     """
 
-    kind: Literal["accumulator", "write", "field", "trace"]
+    kind: Literal["accumulator", "total", "write", "field", "trace"]
     where: str
     policy: str
     message: str
@@ -212,8 +213,8 @@ class _Tracer:
             *resolved.unit_fields,
         )
         conns = (FROM_ID, TO_ID, DEAD, WEIGHT, *resolved.conn_fields)
-        self.unit_specs: dict[str, FieldSpec[Any]] = {s.name: s for s in units}
-        self.conn_specs: dict[str, FieldSpec[Any]] = {s.name: s for s in conns}
+        self.unit_specs: dict[str, _Field[Any]] = {s.name: s for s in units}
+        self.conn_specs: dict[str, _Field[Any]] = {s.name: s for s in conns}
         n = max(record.num_units, 1)
         e = max(sum(len(b.src) for b in record.blocks), 1)
         self._units = {s.name: np.zeros(n, s.dtype) for s in units}
@@ -409,7 +410,7 @@ def _written(
     method: str,
     write: Any,
     kind: type,
-    specs: dict[str, FieldSpec[Any]],
+    specs: dict[str, _Field[Any]],
     element: str,
 ) -> list[Fault]:
     """Check one traced write against the element's columns.
@@ -532,6 +533,52 @@ def _acc(combine: Any) -> Any:
     return np.zeros((), np.float32)
 
 
+def _total_matches(
+    tracer: _Tracer, where: str, policy: Any, faults: list[Fault]
+) -> bool:
+    """Compare an update's `contribution` with the `combine` that reduces it.
+
+    Both belong to the one policy: `contribution` returns what one use of a
+    weight adds, and `combine` reduces the uses to the total `step` is given.
+
+    Args:
+        tracer: The tracer, which holds the abstract columns.
+        where: The layer, or `the network`.
+        policy: The connection update policy.
+        faults: The list a fault is added to.
+
+    Returns:
+        True when `step` can be traced with a total shaped as `combine` says.
+        False after a fault was added, now or when this policy was first seen.
+    """
+
+    def call(u: UnitView, c: ConnView, g: Any, i: Any, x: Any) -> Any:
+        return policy.contribution(u, UnitIdx(i), UnitIdx(i), c, ConnIdx(i), g)
+
+    returned, error, first = tracer.run(policy, "contribution", call, _tree)
+    if error is not None:
+        if first:
+            faults.append(_untraced(f"{where}, update", policy, "contribution", error))
+        return False
+    if _matches(returned, policy.combine):
+        return True
+    if first:
+        faults.append(
+            Fault(
+                "total",
+                f"{where}, update",
+                _named(policy, "contribution"),
+                f"returns  {_say(returned, 'scalar')}\n"
+                f"{_named(policy, 'combine')} reduces  "
+                f"{_say(policy.combine, 'monoid')}\n"
+                f"An update's `contribution` must return what its own `combine` "
+                f"reduces: one scalar for each monoid, in the same tuples and "
+                f"dicts. `step` is given the result.",
+            )
+        )
+    return False
+
+
 def _writes(tracer: _Tracer, record: Record, table: PolicyTable) -> list[Fault]:
     """Check every write of every policy in the table.
 
@@ -608,17 +655,15 @@ def _writes(tracer: _Tracer, record: Record, table: PolicyTable) -> list[Fault]:
     ]
     for name, conns in conn_rows:
         p = _cell(conns, "update")
-        if p is not None:
-            for method in ("incoming", "outgoing"):
-                one(
-                    f"{name}, update",
-                    p,
-                    method,
-                    lambda u, c, g, i, x, p=p, method=method: getattr(p, method)(
-                        u, UnitIdx(i), UnitIdx(i), c, ConnIdx(i), g
-                    ),
-                    ConnWrite,
-                )
+        if p is not None and _total_matches(tracer, name, p, faults):
+            one(
+                f"{name}, update",
+                p,
+                "step",
+                lambda u, c, g, i, x, p=p: p.step(c, ConnIdx(i), g, x),
+                ConnWrite,
+                _acc(p.combine),
+            )
         p = _cell(conns, "grow")
         if p is not None:
             one(

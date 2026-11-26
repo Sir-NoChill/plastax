@@ -11,7 +11,7 @@ from jaxtyping import Array, Float, Int32
 
 from plastax._types import (
     ACTIVATION,
-    FieldSpec,
+    UnitField,
 )
 from plastax.views import UnitView
 
@@ -42,7 +42,7 @@ class LossPolicy[GS](Protocol):
             entry).
     """
 
-    seed_field: FieldSpec[np.float32]
+    seed_field: UnitField[np.float32]
 
     def calculate_loss(
         self,
@@ -86,7 +86,7 @@ class SoftmaxCrossEntropyLossPolicy:
         seed_field: the unit column the gradient seed is written to.
     """
 
-    seed_field: FieldSpec[np.float32]
+    seed_field: UnitField[np.float32]
 
     def calculate_loss(
         self,

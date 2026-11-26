@@ -8,13 +8,14 @@ jax traces the function/network.
 from __future__ import annotations
 
 import dataclasses
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array, Bool, Int32
 
-from plastax._types import PRUNED, FieldSpec, Propagation, ShardSpec
+from plastax._types import PRUNED, ConnField, Propagation, ShardSpec, UnitField, _Field
 
 # A run of consecutive slots or unit ids, `[start, stop)`.
 type Span = tuple[int, int]
@@ -141,10 +142,10 @@ class NetworkStatic:
 
     num_units: int = dataclasses.field(metadata=dict(static=True))
     propagation: Propagation = dataclasses.field(metadata=dict(static=True))
-    unit_fields: tuple[FieldSpec[np.generic], ...] = dataclasses.field(
+    unit_fields: tuple[UnitField[np.generic], ...] = dataclasses.field(
         metadata=dict(static=True)
     )
-    conn_fields: tuple[FieldSpec[np.generic], ...] = dataclasses.field(
+    conn_fields: tuple[ConnField[np.generic], ...] = dataclasses.field(
         metadata=dict(static=True)
     )
     level_capacities: tuple[int, ...] = dataclasses.field(metadata=dict(static=True))
@@ -171,7 +172,7 @@ class NetworkStatic:
     layout: Layout | None = dataclasses.field(default=None, metadata=dict(static=True))
 
 
-Columns = dict[str, Array]  # keyed by FieldSpec.name; one array per SOA tag
+Columns = dict[str, Array]  # keyed by the field's name; one array per SOA tag
 
 
 @jax.tree_util.register_dataclass
@@ -231,10 +232,10 @@ class NetworkState[GS]:
     )
 
 
-def _filled_columns(specs: tuple[FieldSpec[np.generic], ...], capacity: int) -> Columns:
+def _filled_columns(specs: tuple[_Field[Any], ...], capacity: int) -> Columns:
     """One (capacity,) array per spec, filled with that spec's default."""
     # np.asarray: jnp.full's ArrayLike excludes the bare np.generic that
-    # FieldSpec[np.generic].default erases to; an ndarray is accepted.
+    # _Field[np.generic].default erases to; an ndarray is accepted.
     return {
         spec.name: jnp.full((capacity,), np.asarray(spec.default), dtype=spec.dtype)
         for spec in specs

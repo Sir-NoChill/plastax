@@ -12,6 +12,7 @@ from plastax._types import (
     ConnIdx,
     UnitIdx,
 )
+from plastax.monoid import MonoidTree, sum_
 from plastax.rng import Rng
 from plastax.views import ConnView, ConnWrite, UnitView
 
@@ -25,7 +26,7 @@ class ForwardConnPolicy[Acc, GS](Protocol):
     what that `combine` reduces.
 
     A policy may declare, structurally (read with getattr, not part of this
-    Protocol), `linear_input`: a FieldSpec F such that `map` is exactly
+    Protocol), `linear_input`: a unit field F such that `map` is exactly
     `WEIGHT * u[F, src]`. Paired with a unit half whose `combine` is one of
     `plastax.monoid.LINEAR_SEMIRINGS`, the accumulation is a sparse matrix
     product and the engine may compute it as one, without calling `map`. The
@@ -108,27 +109,39 @@ class BackwardConnPolicy[Acc, GS](Protocol):
 
 
 @runtime_checkable
-class UpdateConnPolicy[GS](Protocol):
-    """Connection update policy: two full passes, incoming then outgoing.
+class UpdateConnPolicy[Total, GS](Protocol):
+    """Connection update policy: a contribution per use, a combine, one step.
 
-    Under a batched step (`make_step(..., batch_size=B)`) the update is reduced
-    over the batch. By default each sample's change to every floating
-    connection column is averaged (exact for rules linear in the per-sample
-    term, e.g. SGD; unwritten columns stay untouched), and a non-floating
-    column takes sample 0's write. A policy may instead
-    declare, structurally (read with getattr, not part of this Protocol), the
-    exact pair: `per_sample(u, dst, src, c, cid, g) -> pytree`, evaluated per
-    sample and averaged over the batch, and `incoming_batched(u, dst, src, c,
-    cid, g, stat) -> ConnWrite`, applied once with that average (and the unit
-    view reduced by the network's `batch_reduction`) in place of `incoming`.
-    Every `plastax.optim` bundle declares it, so a batched optimizer step is
-    one step on the batch-mean gradient.
+    A weight is updated in three parts. `contribution` is called for every live
+    connection that uses the weight and returns what that use adds. `combine`
+    reduces the contributions of one weight to a total. `step` is called once
+    for the weight, with the total, and returns what it writes. A weight used
+    by one connection is the case of one use: its total is its contribution.
+
+    `combine` may be any monoid, or a tree of them matching what `contribution`
+    returns; `sum_` is the default and is what a gradient rule wants.
+
+    `step` reads no units. A weight shared by many connections has many
+    destinations, so whatever a rule needs from a unit is returned by
+    `contribution` and reaches `step` in the total, or is kept as a field of
+    the connection.
+
+    Under a batched step (`make_step(..., batch_size=B)`) the contributions are
+    combined over a weight's uses within each sample, the totals are averaged
+    over the batch, and `step` is called once: with `sum_`, one step on the
+    gradient of the batch-mean loss.
 
     Type Args:
+        Total: what `contribution` returns and `combine` reduces.
         GS: the global state type threaded through the network.
+
+    Attributes:
+        combine: how the contributions of one weight are reduced to its total.
     """
 
-    def incoming(
+    combine: MonoidTree = sum_
+
+    def contribution(
         self,
         u: UnitView,
         dst: UnitIdx,
@@ -136,8 +149,8 @@ class UpdateConnPolicy[GS](Protocol):
         c: ConnView,
         cid: ConnIdx,
         g: GS,
-    ) -> ConnWrite:
-        """Update one connection from the destination unit's perspective.
+    ) -> Total:
+        """Compute what one use of a weight contributes to its update.
 
         Args:
             u: the unit view.
@@ -148,31 +161,23 @@ class UpdateConnPolicy[GS](Protocol):
             g: the global state.
 
         Returns:
-            The ConnWrite for this connection.
+            This use's contribution, with the structure `combine` reduces.
         """
         ...
 
-    def outgoing(
-        self,
-        u: UnitView,
-        src: UnitIdx,
-        dst: UnitIdx,
-        c: ConnView,
-        cid: ConnIdx,
-        g: GS,
-    ) -> ConnWrite:
-        """Update one connection from the source unit's perspective.
+    def step(self, c: ConnView, cid: ConnIdx, g: GS, total: Total) -> ConnWrite:
+        """Update one weight from the combined total of its uses.
 
         Args:
-            u: the unit view.
-            src: index of the source unit.
-            dst: index of the destination unit.
             c: the connection view.
-            cid: index of the connection.
+            cid: index of the connection. For a weight shared by several
+                connections, its lowest-indexed live use.
             g: the global state.
+            total: the weight's contributions, reduced by `combine`.
 
         Returns:
-            The ConnWrite for this connection.
+            The ConnWrite for this connection: the weight and any other field
+            the update keeps.
         """
         ...
 

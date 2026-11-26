@@ -213,7 +213,7 @@ class CreateConnections(Module):
         capacity: int | Capacity = Capacity.INITIAL,
         forward: Given[ForwardConnPolicy[Any, Any]] = INHERIT,
         backward: Given[BackwardConnPolicy[Any, Any]] = INHERIT,
-        update: Given[UpdateConnPolicy[Any]] = INHERIT,
+        update: Given[UpdateConnPolicy[Any, Any]] = INHERIT,
         prune: Given[PruneConnPolicy[Any]] = INHERIT,
         grow: Given[ScoreAddConnPolicy[Any] | ProposeAddConnPolicy[Any]] = INHERIT,
     ) -> None:

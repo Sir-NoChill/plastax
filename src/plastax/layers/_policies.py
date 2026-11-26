@@ -79,7 +79,7 @@ class ConnPolicies:
 
     forward: Given[ForwardConnPolicy[Any, Any]] = INHERIT
     backward: Given[BackwardConnPolicy[Any, Any]] = INHERIT
-    update: Given[UpdateConnPolicy[Any]] = INHERIT
+    update: Given[UpdateConnPolicy[Any, Any]] = INHERIT
     prune: Given[PruneConnPolicy[Any]] = INHERIT
     grow: Given[ScoreAddConnPolicy[Any] | ProposeAddConnPolicy[Any]] = INHERIT
 
@@ -96,7 +96,7 @@ _UNIT_TRAITS: dict[str, tuple[tuple[type, ...], str]] = {
 _CONN_TRAITS: dict[str, tuple[tuple[type, ...], str]] = {
     "forward": ((ForwardConnPolicy,), "ForwardConnPolicy (map)"),
     "backward": ((BackwardConnPolicy,), "BackwardConnPolicy (map)"),
-    "update": ((UpdateConnPolicy,), "UpdateConnPolicy (incoming, outgoing)"),
+    "update": ((UpdateConnPolicy,), "UpdateConnPolicy (combine, contribution, step)"),
     "prune": ((PruneConnPolicy,), "PruneConnPolicy (predicate)"),
     "grow": (
         (ScoreAddConnPolicy, ProposeAddConnPolicy),

@@ -87,12 +87,18 @@ shapes, and dtypes, so XLA can reuse the input buffers in place.
   sets `donate_argnums=0`. `tests/test_donation.py` verifies buffers are freed
   and donation is never wasted.
 
-### 6. Policies are pure, vmapped, per-element
+### 6. Policies are pure, vmapped, and written for one element
 
 Policy functions (`map`/`apply`, `predicate`, `score`/`init`, `contribution`/
-`step`, …) see only `UnitView`/`ConnView` for one element and return
-`UnitWrite`/`ConnWrite`. They never touch raw columns, never see other
-elements, never carry state.
+`step`, …) are called for one element, see `UnitView`/`ConnView`, and return
+`UnitWrite`/`ConnWrite`. They never touch raw columns and never carry state.
+
+A policy **writes** only its own element. It **reads** any unit, and any
+connection of its bucket. A connection's fields that belong to a shared weight
+(the weight, and whatever its update's `step` writes) are the weight's: every
+connection that uses the weight reads the same value, so that state is shared
+between elements by design. State an update keeps for one use alone does not
+exist on a shared connection.
 
 - *Why:* purity + per-element shape is what lets the sweep `vmap` them and what
   makes optimizer state shard for free under Scheme-A.

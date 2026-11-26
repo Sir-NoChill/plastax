@@ -8,12 +8,12 @@ list directly, so keep the bullet format.
 
 Module scopes (src/plastax/):
 
-- `types` — _types.py (FieldSpec, index NewTypes, Propagation, builtins)
+- `types` — _types.py (UnitField, ConnField, index NewTypes, Propagation, builtins)
 - `monoid` — monoid.py (combine contract, segment reductions)
 - `state` — state.py (NetworkStatic/NetworkState, arenas, grow_bucket)
 - `views` — views.py (Unit/ConnView, write records)
 - `network` — network.py (Network base, class-definition validation)
-- `policies` — policies/ (policy Protocols, shipped policies, policy sets)
+- `policies` — policies/ (policy Protocols, shipped policies, phase pairs)
 - `sweep` — sweep.py (gather/map/reduce/apply core)
 - `phases` — phases.py (phase builders, elision, StepInputs)
 - `topo` — topo.py (levels, resort, capacity policy)
@@ -22,7 +22,7 @@ Module scopes (src/plastax/):
 - `driver` — driver.py (host loop, retrace/overflow protocol)
 - `distributed` — distributed.py (multi-controller state placement, Scheme-A mesh)
 - `topology` — topology.py (dense/conv2d/sequential generators)
-- `optim` — optim/ (Optimizer bundles: sgd, momentum, adam; state_fields contract)
+- `optim` — optim/ (Optimizer bundles: sgd, momentum, adam; conn_fields, unit_fields, update())
 - `rng` — rng.py (counter-based Philox RNG, the cross-library draw contract)
 - `layers` — layers/ (modules, handles, the build record, layer helpers, draw)
 - `init` — init.py (weight initializers, Fans)

@@ -61,9 +61,11 @@ These are design decisions already made. Violating one is a failed change
 5. **The step is shape-preserving on the state pytree** so every leaf donates;
    the "donated buffers were not usable" warning is promoted to a **hard error**
    in CI (`pyproject.toml` filterwarnings).
-6. **Policies are pure, vmapped, per-element.** They see `UnitView`/`ConnView`
-   and return `UnitWrite`/`ConnWrite` records — never raw columns, never
-   cross-element state.
+6. **Policies are pure, vmapped, and written for one element.** They see
+   `UnitView`/`ConnView` and return `UnitWrite`/`ConnWrite` records, never raw
+   columns. A policy writes only its own element. It reads any unit, and any
+   connection of its bucket; a connection's fields that belong to a shared
+   weight are the weight's, the same through every use.
 7. **Type discipline.** `mypy --strict` must pass (it is the authoritative CI
    gate; `ty` is the fast pre-commit pass). Keep `UnitField`/`ConnField` generic typing
    intact end to end.

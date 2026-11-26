@@ -98,8 +98,9 @@ These are design decisions already made. Violating one is a failed change
 | `shard.py` | `shard`* | Scheme-B band-partition math (`balanced_level_cut`). Pure numpy. (*commit under `topo`/`step` per `docs/development/scopes.md` — `shard` has no dedicated scope; ask if unsure.) |
 | `layers/` | `layers` | Declaring a network's structure: `Module`, handles (`Units`), the two primitives `CreateUnits` and `CreateConnections`, `Dense`, the build record (`trace`, `Record`), `materialize`. A layer may be given policies of its own: `resolve` gives each block's against the network's (`PolicyTable`), and `check` traces every policy with abstract values and returns the faults (`Fault`). |
 | `optim/` | `optim` | Optimizer *bundles*: `sgd`, `momentum`, `adam`, `adamw`, `rmsprop`. Each = `conn_fields` and `unit_fields` (`opt/…` columns) + `update()`, an `Update` pair whose `conn` half is a `step` over the shared `GradientContribution(grad, input)`. |
+| `inspect.py` | `inspect` | Reading state back out of a built network, host-side, numpy in and out: `connections` (`.src`/`.dst`/`.field`), `unit_field`, `unit_ids`, `sources`, `destinations`, `num_units`, `num_connections`. Takes a `Driver`, a `(static, state)` pair or a bare `NetworkState`. |
 
-**Public API stability boundary** = `src/plastax/__init__.py`'s `__all__` (40
+**Public API stability boundary** = `src/plastax/__init__.py`'s `__all__` (41
 names). Breaking any of them is a `type(scope)!:` change with a
 `BREAKING CHANGE:` footer and a changelog entry (`docs/changelog.md`).
 Names reachable only via submodule import (`plastax.topo.*`, `plastax.shard.*`,

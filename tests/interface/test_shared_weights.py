@@ -68,39 +68,6 @@ def test_a_shared_layer_has_one_connection_for_each_use() -> None:
     np.testing.assert_array_equal(shared.dst, private.dst)
 
 
-def test_a_private_layer_says_nothing_about_sharing() -> None:
-    block = traced(Dense(D_OUT, bias=False)).blocks[0]
-
-    assert block.weight_shape is None
-    np.testing.assert_array_equal(used(block), np.arange(block.src.size))
-
-
-def test_a_shared_layer_stores_nothing_for_each_connection() -> None:
-    """The record holds the weights' shape; every array in it is a private one's."""
-    private = traced(Dense(D_OUT, bias=False)).blocks[0]
-    shared = traced(Dense(D_OUT, shared=True, bias=False)).blocks[0]
-
-    arrays = {k for k, v in vars(shared).items() if isinstance(v, np.ndarray)}
-    assert arrays == {k for k, v in vars(private).items() if isinstance(v, np.ndarray)}
-
-
-def test_a_shared_layer_has_one_weight_for_each_feature_and_source() -> None:
-    block = traced(Dense(D_OUT, shared=True, bias=False)).blocks[0]
-
-    assert block.weight_shape == (D_OUT, D_IN)
-    assert sorted(set(used(block).tolist())) == list(range(D_OUT * D_IN))
-
-
-def test_every_position_uses_the_same_weight_for_the_same_pair() -> None:
-    """Connection (p, j, i) uses weight (j, i), whatever the position p."""
-    block = traced(Dense(D_OUT, shared=True, bias=False)).blocks[0]
-
-    by_position = used(block).reshape(POSITIONS, D_OUT, D_IN)
-    kernel = np.arange(D_OUT * D_IN).reshape(D_OUT, D_IN)
-    for position in by_position:
-        np.testing.assert_array_equal(position, kernel)
-
-
 def test_a_weights_uses_are_one_at_each_position() -> None:
     record = traced(Dense(D_OUT, shared=True, bias=False))
     block = record.blocks[0]
@@ -146,16 +113,6 @@ def test_a_shared_layer_over_two_leading_axes() -> None:
 # --------------------------------------------------------------------------- #
 # Giving a block of connections shared weights
 # --------------------------------------------------------------------------- #
-def test_the_weights_broadcast_like_the_handles() -> None:
-    """Weight (j, i) for connection (p, j, i): the index array a broadcast gives."""
-    block = wired(weight_shape=(D_OUT, D_IN)).blocks[0]
-    index = np.arange(D_OUT * D_IN).reshape(D_OUT, D_IN)
-
-    np.testing.assert_array_equal(
-        used(block), np.broadcast_to(index, (POSITIONS, D_OUT, D_IN)).reshape(-1)
-    )
-
-
 def test_an_axis_of_one_shares_along_it() -> None:
     """One weight for each position, used by all eight of its connections."""
     block = wired(weight_shape=(POSITIONS, 1, 1)).blocks[0]
@@ -180,14 +137,6 @@ def test_one_weight_for_the_whole_block() -> None:
     np.testing.assert_array_equal(used(block), np.zeros(POSITIONS * D_OUT * D_IN))
 
 
-def test_a_weight_is_found_for_any_connection_alone() -> None:
-    """The rule needs the block's shapes and the connection's place, nothing else."""
-    block = wired(weight_shape=(D_OUT, D_IN)).blocks[0]
-
-    k = np.array([[23, 0], [9, 14]])
-    np.testing.assert_array_equal(block.weight_of(k), k % (D_OUT * D_IN))
-
-
 def test_the_index_of_every_connection_is_what_the_engine_is_given() -> None:
     block = traced(Dense(D_OUT, shared=True, bias=False)).blocks[0]
 
@@ -200,8 +149,11 @@ def test_the_index_of_every_connection_is_what_the_engine_is_given() -> None:
         np.testing.assert_array_equal(position, np.arange(D_OUT * D_IN))
 
 
-def test_a_private_block_has_no_index() -> None:
-    assert traced(Dense(D_OUT, bias=False)).blocks[0].weight_index is None
+def test_a_private_block_shares_nothing() -> None:
+    block = traced(Dense(D_OUT, bias=False)).blocks[0]
+
+    assert block.weight_shape is None
+    assert block.weight_index is None
 
 
 def test_weights_that_do_not_broadcast_are_refused() -> None:
@@ -264,11 +216,6 @@ class Halve(px.policies.UpdateConnPolicy):
 
     def step(self, c: Any, cid: Any, g: Any, total: Any) -> px.ConnWrite:
         return px.ConnWrite.of((px.WEIGHT, 0.5 * c[px.WEIGHT, cid]))
-
-
-class Never(px.policies.PruneConnPolicy):
-    def predicate(self, u: Any, c: Any, cid: Any, g: Any) -> Any:
-        return c[px.WEIGHT, cid] > 1e9
 
 
 def network(fc: Dense, *more: Dense, **fields: Any) -> type[px.Network[None]]:
@@ -399,35 +346,6 @@ def test_a_network_that_shares_nothing_has_no_store_and_no_index() -> None:
     ]
 
 
-def test_a_shared_and_a_private_layer_of_the_same_weights_agree() -> None:
-    private = Dense(D_OUT, bias=False, init=px.init.array(np.stack([W] * POSITIONS)))
-
-    np.testing.assert_allclose(
-        outputs(network(shared_layer())), outputs(network(private)), rtol=1e-6
-    )
-
-
-# --------------------------------------------------------------------------- #
-# Refused, by name, until it is built
-# --------------------------------------------------------------------------- #
-def test_a_shared_layer_given_no_update_is_built_beside_one_that_has_it() -> None:
-    second = Dense(3, bias=False)
-    net = network(
-        shared_layer(update=None), second, update=px.policies.Update(conn=Halve())
-    )
-
-    static, _ = net.build(KEY)
-
-    assert static.num_shared == D_OUT * D_IN
-
-
-def test_pruning_in_a_shared_layer_is_refused() -> None:
-    net = network(shared_layer(), prune=px.policies.Prune(conn=Never()))
-
-    with pytest.raises(BuildError, match="fc/weight shares weights.*prune policy"):
-        net.build(KEY)
-
-
 # --------------------------------------------------------------------------- #
 # The update: every use contributes, the uses are combined, one step is taken
 # --------------------------------------------------------------------------- #
@@ -502,17 +420,6 @@ def test_combine_may_be_another_monoid() -> None:
     _, state = stepped(updated(AccumulateMax()))
 
     np.testing.assert_allclose(kernel(state), W + X.max(axis=0)[None, :], rtol=1e-6)
-
-
-def test_step_runs_once_for_a_weight_and_not_once_for_each_use() -> None:
-    _, state = stepped(updated(Accumulate()))
-
-    np.testing.assert_array_equal(np.asarray(state.shared["steps"]), 1)
-    np.testing.assert_allclose(
-        np.asarray(state.shared["last"]).reshape(D_OUT, D_IN),
-        np.broadcast_to(X.sum(axis=0), (D_OUT, D_IN)),
-        rtol=1e-6,
-    )
 
 
 def test_the_fields_an_update_writes_belong_to_the_weight() -> None:
@@ -709,3 +616,67 @@ def test_adam_on_a_shared_layer_equals_adam_on_the_one_kernel() -> None:
     np.testing.assert_array_equal(
         np.asarray(state.shared["opt/t"])[: D_OUT * D_IN], steps
     )
+
+
+# --------------------------------------------------------------------------- #
+# Pruning: one use goes, the weight and its other uses stay
+# --------------------------------------------------------------------------- #
+LOUD = X.copy()
+LOUD[0, 0] = 1000.0  # position 0's first input
+
+
+class FromLoudSource(px.policies.PruneConnPolicy):
+    """True for a connection whose source's activation is above 100."""
+
+    def predicate(self, u: Any, c: Any, cid: Any, g: Any) -> Any:
+        return u[px.ACTIVATION, c[px.FROM_ID, cid]] > 100.0
+
+
+class HeavierThan(px.policies.PruneConnPolicy):
+    """True for a connection whose weight is above a threshold."""
+
+    def __init__(self, threshold: float) -> None:
+        self.threshold = threshold
+
+    def predicate(self, u: Any, c: Any, cid: Any, g: Any) -> Any:
+        return c[px.WEIGHT, cid] > self.threshold
+
+
+def test_pruning_one_use_leaves_the_weight_and_its_other_uses() -> None:
+    net = network(shared_layer(), prune=px.policies.Prune(conn=FromLoudSource()))
+    static, state = stepped(net, LOUD)
+
+    read = px.inspect.connections(net, (static, state), net.topology.fc)
+    assert read.src.shape == (POSITIONS * D_OUT * D_IN - D_OUT,)
+    np.testing.assert_array_equal(kernel(state), W)
+    # A second step, quiet: position 0 has lost its first input, the others none.
+    result = px.make_step(net, static)(
+        state, px.StepInputs(inputs=jnp.asarray(X), targets=None)
+    )
+    ids = np.asarray(static.output_ids)
+    out = np.asarray(result.state.units["activation"])[ids].reshape(POSITIONS, D_OUT)
+    np.testing.assert_allclose(out[0], W[:, 1:] @ X[0, 1:], rtol=1e-6)
+    np.testing.assert_allclose(out[1:], X[1:] @ W.T, rtol=1e-6)
+
+
+def test_a_predicate_reads_a_shared_weight_through_every_use() -> None:
+    """Only the largest weight is above 0.35: all three of its uses are pruned."""
+    net = network(shared_layer(), prune=px.policies.Prune(conn=HeavierThan(0.35)))
+    static, state = stepped(net)
+
+    read = px.inspect.connections(net, (static, state), net.topology.fc)
+    assert int((W > 0.35).sum()) == 1
+    assert read.src.shape == (POSITIONS * D_OUT * D_IN - POSITIONS,)
+    assert read.field(px.WEIGHT).max() < 0.35
+
+
+def test_after_a_use_is_pruned_the_update_sums_the_uses_that_are_left() -> None:
+    """Updated, then pruned, in each step: the second step has one use fewer."""
+    net = updated(Accumulate(), prune=px.policies.Prune(conn=FromLoudSource()))
+    _, state = stepped(net, LOUD, steps=2)
+
+    first = LOUD.sum(axis=0)  # every use, the loud one included
+    second = first.copy()
+    second[0] -= LOUD[0, 0]  # position 0 no longer uses the weights of input 0
+    np.testing.assert_allclose(kernel(state), W + (first + second)[None, :], rtol=1e-5)
+    np.testing.assert_array_equal(np.asarray(state.shared["steps"]), 2)

@@ -85,7 +85,7 @@ Then implement, and run the **`plastax-review`** skill before committing.
 | Engine | `sweep.py`, `topo.py` | gather/map/reduce/apply; levels/resort/capacity |
 | Declaration | `traits.py` | `Network` base + policy Protocols |
 | Substrate | `state.py`, `views.py`, `monoid.py` | arena state; views/writes; combine algebra |
-| Leaf | `_types.py` | NewTypes, `FieldSpec`, enums |
+| Leaf | `_types.py` | NewTypes, `UnitField`, `ConnField`, enums |
 | Generators | `topology.py`, `shard.py` | host-side topology DSL; Scheme-B partition math |
 | Optimizers | `optim/` | optimizer bundles (`sgd`…`rmsprop`) |
 

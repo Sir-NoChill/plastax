@@ -56,7 +56,7 @@ trace contract. Hunt, concretely:
   loss** (inv #5);
 - a policy reading a **raw column** / another element / instance state, or
   pytree-registering a write record (inv #6);
-- a broken `FieldSpec[DT]` generic or a change that fails **mypy --strict** (inv
+- a broken `UnitField[DT]` / `ConnField[DT]` generic or a change that fails **mypy --strict** (inv
   #7);
 - **out-of-scope** work or an un-guarded generic monoid (inv #8).
 For each, name the invariant and the concrete failure it causes (retrace every
@@ -79,7 +79,7 @@ RigL differ only in `score`; `-inf` (any non-finite score) is a hard veto;
 nothing is deduplicated unless the rule sets `dedupe_live` / `dedupe_step`, so a
 rule that must not grow parallel edges opts in; growth writes `WEIGHT` (+ its
 own fields) only, never `opt/…`; regrown edges zero their optimizer state via
-`FieldSpec.default` (no special-casing); candidate shortlisting stays
+field `default` (no special-casing); candidate shortlisting stays
 `O(num_units + M²)` and per-unit proposals stay `O(num_units × P)`, holding the
 target sparsity/edge-count; churn keeps the live count ~constant; unit
 addition fills the lowest free slots and unit pruning is permanent, kills the

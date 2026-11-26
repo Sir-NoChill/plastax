@@ -28,10 +28,10 @@ plastax is layered. Lower layers never import upper ones.
                         │
         views.py ── state.py ── monoid.py
                         │
-                    _types.py         (leaf: NewTypes, FieldSpec, enums)
+                    _types.py         (leaf: NewTypes, UnitField/ConnField, enums)
 ```
 
-- **`_types.py`** is the graph leaf: index NewTypes, `FieldSpec`, built-in
+- **`_types.py`** is the graph leaf: index NewTypes, `UnitField`/`ConnField`, built-in
   columns, `Propagation`, `ShardSpec`. No plastax imports, no JAX compute.
 - **`monoid.py`** is pure algebra with no dependency on the arena at all —
   independently testable.
@@ -53,7 +53,7 @@ Everything hinges on splitting the network into a **static** part and a
 
 - **`NetworkStatic`** (`state.py:22`) — a frozen, `register_dataclass`
   dataclass whose every field is `static=True`: `num_units`, `propagation`,
-  `unit_fields`/`conn_fields` (tuples of `FieldSpec`), `level_capacities`
+  `unit_fields`/`conn_fields` (tuples of `UnitField` / `ConnField`), `level_capacities`
   (one bucket per source level; a 1-tuple for PIPELINE), `input_ids`,
   `output_ids`, `sharding`. It is **hashable** and is the `jax.jit` cache key.
   It changes **only** on structural events (bucket growth, resort).
@@ -61,7 +61,7 @@ Everything hinges on splitting the network into a **static** part and a
   `units: Columns`, `conns: tuple[Columns, ...]` (one dict of `(capacity,)`
   arrays per bucket), `globals_: GS` (opaque user pytree), `needs_resort` (a
   device bool checked host-side between steps). `Columns = dict[str, Array]`,
-  one array per `FieldSpec.name`.
+  one array per field name.
 
 Consequence: mutating leaf *values* never changes the cache key, so the jitted
 step is reused. Only `grow_bucket`/`resort` mint a new `NetworkStatic` and
@@ -81,7 +81,7 @@ by source level for connections. User policy code **never indexes columns
 directly**. Instead:
 
 - Reads go through `UnitView`/`ConnView` (`views.py`), indexed by a
-  `(FieldSpec, UnitIdx|ConnIdx)` tuple → a scalar.
+  `(field, UnitIdx|ConnIdx)` tuple → a scalar.
 - Writes are returned as `UnitWrite`/`ConnWrite` records (`views.py`), built
   with `.of((spec, value), …)`.
 
@@ -112,9 +112,12 @@ One bucket at a time: **gather → vmapped map → segment_reduce → masked app
   (skip connections may live in any earlier bucket).
 - **Direction pairing.** Forward accumulates into `TO_ID` (destination);
   backward into `FROM_ID` (source).
-- **Conn updates** (`build_incoming_conn_update`/`build_outgoing_conn_update`,
-  `sweep.py:528`, `:546`) write only the edge's own row, so they use a plain
-  `where(dead, old, written)` merge — no segment reduction needed.
+- **Conn updates** (`build_conn_update`) call `contribution` for every live
+  connection, reduce the contributions over each weight's uses
+  (`reduce_over_uses`, which returns its input until shared weights are built),
+  and call `step` once per weight. They write only the edge's own row, so they
+  use a plain `where(dead, old, written)` merge — no segment reduction onto
+  units. There is one pass.
 
 Accumulator pytree structure must exactly match the `MonoidTree` (`combine`) —
 `tree_map` zips them leaf-by-leaf ("a product of monoids is a monoid").
@@ -131,11 +134,10 @@ policy instances** — no methods to override:
 <!-- fmt: off -->
 ```python
 class Net(px.Network[None]):
-    forward_pass = SigmoidForward()      # required
-    backward_pass = SigmoidBackward()    # any of these may be omitted (→ None)
+    forward = SigmoidForward()           # required
+    backward = SigmoidBackward()         # any of these may be omitted (→ None)
     loss = MSELoss()
-    update_conn = px.optim.adam(1e-3, Delta).update_conn()
-    extra_conn_fields = px.optim.adam(1e-3, Delta).state_fields
+    optimizer = px.optim.adam(1e-3, Delta)  # supplies the update and its fields
     propagation = px.Propagation.TOPOLOGICAL
 ```
 <!-- fmt: on -->
@@ -152,9 +154,9 @@ The policy Protocols:
 |---|---|---|
 | `ForwardPass[Acc,GS]` | `map(u,dst,src,c,cid,g)→Acc`, `apply(u,i,g,acc)→UnitWrite`; attr `combine:MonoidTree` | destination unit |
 | `BackwardPass[Acc,GS]` | same shape | source unit |
-| `Loss[GS]` | `calculate_loss(u,outputs,targets,g)→(scalar, seed)`; attr `seed_field:FieldSpec` | the seed field, at the output units |
+| `Loss[GS]` | `calculate_loss(u,outputs,targets,g)→(scalar, seed)`; attr `seed_field:UnitField` | the seed field, at the output units |
 | `UpdateUnit[GS]` | `update(u,i,g)→UnitWrite` | every live unit |
-| `UpdateConn[GS]` | `incoming(...)→ConnWrite`, `outgoing(...)→ConnWrite` | the edge (two-pass) |
+| `UpdateConnPolicy[Total,GS]` | `contribution(u,dst,src,c,cid,g)→Total`, `step(c,cid,g,total)→ConnWrite`; attr `combine:MonoidTree` (`sum_`) | the weight (one `step` per weight, from the combined uses) |
 | `PruneUnit[GS]` | `predicate(u,i,g)→Bool` | permanently prunes live non-I/O units; kills their edges |
 | `PruneConn[GS]` | `predicate(u,c,cid,g)→Bool` | tombstones edges |
 | `AddUnit[GS]` | `spawn(u,parent,g)→(Bool, Int32 offset)`, `init(u,child,parent,g)→UnitWrite` | places children in the lowest free unit slots |
@@ -275,9 +277,9 @@ the whole state pytree, so the step **must be shape-preserving** on every leaf
 Streaming (B = None) is the primary mode. With a batch size, the phases split
 three ways: **per-sample** (forward, loss, backward, update_unit) vmapped over the batch
 with conns/globals broadcast; the **update** reduced over the batch
-(`build_batched_update_conn`: the exact `per_sample` + `incoming_batched` pair
-if the UpdateConn declares it -- every `optim/` bundle does -- else the mean of
-the per-sample writes; both accumulate in a `fori_loop`, O(capacity) memory);
+(`build_batched_update_conn`: every policy's totals are averaged over the
+batch, accumulated in a `fori_loop` in O(capacity) memory, and `step` is
+called once; a total that is not floating is refused);
 and **structural** (prune_unit, prune_conn, add_unit, add_conn, reset) run once on
 `reduce_batch_units`'s result. How each unit column reduces is the net's
 `batch_reduction` policy (`traits.BatchReduction`: MEAN, SUM, FIRST or
@@ -418,7 +420,7 @@ Use this table first. The overwhelmingly common case is the top row.
 | I want to add… | Touch | Do NOT touch | Notes |
 |---|---|---|---|
 | A **learning rule / plasticity algorithm** (Hebbian, a new forward/backward, a loss, a prune or grow policy) | A **new policy class** implementing an existing Protocol, in an example or a user module | Any framework module | Assign it as a class attribute on a `Network` subclass; validation is automatic. This needs **no core change**. Use the `plastax-algorithm-scaffold` skill. |
-| A **new optimizer** | `optim/_<name>.py` + register in `optim/__init__.py` | `traits.py`, `phases.py`, `step.py` | Implement the `Optimizer` bundle: `state_fields` (`opt/…` columns, default 0), `needs_step_counter`, `update_conn()`. Delta-rule gradient. See §7. |
+| A **new optimizer** | `optim/_<name>.py` + register in `optim/__init__.py` | `traits.py`, `phases.py`, `step.py` | Implement the `Optimizer` bundle: `conn_fields` (`opt/…` columns, default 0), `unit_fields`, `needs_step_counter`, `update()`. Subclass `GradientContribution` and write the `step`. See §7. |
 | A **new topology generator** | `topology.py` | `builder.py`, `state.py` | Return a `Block` (`num_units` + `edges(key, offset_in, offset_out)→EdgeSet`). Host-side numpy only; sets *initial* weights only. |
 | A **new named monoid** | `monoid.py` (`_Named`, the four reducer/identity/pairwise/collective tables) | anything arena-aware | Keep it pure algebra. Do not un-guard the generic `(op, identity)` path without real lowering. |
 | A **new phase category** (beyond the ten slots) | `traits.py` (Protocol + slot) **then** `phases.py` (`_build_<name>_phase` + wire into `build_phases`, deciding order) **then** likely `sweep.py` helpers | `step.py`, `topo.py` | Rare. `step.py`/`topo.py` are generic over the phase list. |
@@ -439,9 +441,9 @@ the routing above is the summary.
 An optimizer is **not** a special object — it is a trait bundle
 (`docs/optimizers.md`). The `Optimizer` Protocol (`optim/__init__.py:47`):
 
-- `state_fields: tuple[FieldSpec[np.generic], ...]` — extra per-connection
+- `conn_fields: tuple[ConnField[np.generic], ...]` — extra per-connection
   columns, namespaced `opt/…` (e.g. `opt/m`, `opt/v`, `opt/t`). Each
-  `FieldSpec.default` **is** the regrow-init: on growth the framework
+  field `default` **is** the regrow-init: on growth the framework
   resets an edge's untouched fields to their defaults, so a stateful
   optimizer's moments start at zero on a regrown edge — exactly RigL/SET's
   "zero the moments for regrown weights", with no work from the growth policy. A
@@ -449,15 +451,21 @@ An optimizer is **not** a special object — it is a trait bundle
 - `needs_step_counter: bool` — all shipped optimizers keep this **False** (any
   step count is a per-edge `opt/t` column, not a global). Setting it True is the
   untrodden globals path — flag it.
-- `update_conn() → UpdateConn` — builds the policy.
+- `unit_fields: tuple[UnitField[np.generic], ...]` — extra per-unit columns
+  (empty for every shipped optimizer).
+- `update() → Update` — builds the update pair; the shipped optimizers set
+  its `conn` half only.
 
-Every optimizer forms the per-edge gradient by the **delta rule**
-`dL/dw = grad_field[dst] * ACTIVATION[src]` (exact for any weighted-sum layer,
-dense or unrolled conv), reads/writes its `opt/…` columns, and returns a
-`ConnWrite`. `outgoing` is a no-op for all shipped optimizers. `g` is typed
-`object` so one instance satisfies `UpdateConn[GS]` for any `GS` — never read
+Every optimizer's update is a `step` over the shared base
+`GradientContribution(grad, input)` (`optim/_contribution.py`): its
+`contribution` is the per-edge gradient by the **delta rule**
+`dL/dw = grad[dst] * input[src]` (`input` defaults to `ACTIVATION`; exact for
+any weighted-sum layer, dense or unrolled conv) and its `combine` is `sum_`.
+The `step` reads no units: it is given the weight's total, reads/writes its
+`opt/…` columns, and returns a `ConnWrite`. `g` is typed `object` so one
+instance satisfies `UpdateConnPolicy[Total, GS]` for any `GS` — never read
 `g`'s fields. This relies on phase order `forward → loss → backward →
-update_conn`. To add one, follow §6 and the `plastax-algorithm-scaffold` skill.
+update_conn`. `_sgd.py` and `_adam.py` are the models. To add one, follow §6 and the `plastax-algorithm-scaffold` skill.
 
 ---
 

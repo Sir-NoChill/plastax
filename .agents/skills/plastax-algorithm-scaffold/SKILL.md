@@ -58,10 +58,10 @@ before implementing if there is any ambiguity.
    dependent shape or a leaf that changes shape/dtype across a step. (invariants
    #2, #5)
 4. **Extra fields** your policy needs are declared on the `Network` via
-   `extra_unit_fields` / `extra_conn_fields` (tuples of `FieldSpec`); they must
+   `extra_unit_fields` / `extra_conn_fields` (tuples of `UnitField` / `ConnField`); they must
    not collide with reserved names (`from_id`, `to_id`, `dead`, `weight`,
    `activation`, `level`, `pruned`). A per-connection field defaults to its
-   `FieldSpec.default` on a regrown edge — rely on that for zero-init.
+   field `default` on a regrown edge — rely on that for zero-init.
 5. **Copy the idiom from working code**, don't invent it. The canonical trait
    implementations live in `examples/mlp_xor.py` (forward/backward/loss/update),
    `examples/dst_sparse.py` (prune/grow, SET & RigL), and `optim/_adam.py`
@@ -77,40 +77,63 @@ globals type — use `object` if you never read globals):
 ```python
 # ForwardPass[Acc, GS]: accumulate over incoming edges into the DESTINATION unit
 class MyForward:
-    combine: MonoidTree = px.monoid.sum_        # or a (tuple/dict) product of monoids
-    def map(self, u, dst, src, c, cid, g) -> Acc: ...      # per-edge contribution
-    def apply(self, u, i, g, acc) -> UnitWrite: ...        # finalize unit i from acc
+    combine: MonoidTree = px.monoid.sum_  # or a (tuple/dict) product of monoids
+
+    def map(self, u, dst, src, c, cid, g) -> Acc: ...  # per-edge contribution
+    def apply(self, u, i, g, acc) -> UnitWrite: ...  # finalize unit i from acc
+
 
 # BackwardPass[Acc, GS]: same shape, but accumulates into the SOURCE unit
 class MyBackward:
     combine: MonoidTree = px.monoid.sum_
+
     def map(self, u, dst, src, c, cid, g) -> Acc: ...
     def apply(self, u, i, g, acc) -> UnitWrite: ...
+
 
 # Loss[GS]: whole-output; the framework writes `seed` into seed_field at the outputs
 class MyLoss:
     seed_field = LossGrad  # a float unit column declared in extra_unit_fields
-    def calculate_loss(self, u, outputs, targets, g) -> tuple[Float[Array, ""], Float[Array, " n"]]: ...
+
+    def calculate_loss(
+        self, u, outputs, targets, g
+    ) -> tuple[Float[Array, ""], Float[Array, " n"]]: ...
+
     # read outputs with u.gather(px.ACTIVATION, outputs); return (loss, seed)
     # built-in: px.SoftmaxCrossEntropyLoss(seed_field)
+
 
 # UpdateUnit[GS]: per-unit state update (every live unit, after backward)
 class MyUnitUpdate:
     def update(self, u, i, g) -> UnitWrite: ...
 
-# UpdateConn[GS]: two-pass connection state update
+
+# UpdateConnPolicy[Total, GS]: a contribution per use of a weight, a combine, one step
 class MyUpdate:
-    def incoming(self, u, dst, src, c, cid, g) -> ConnWrite: ...   # all incoming writes land first
-    def outgoing(self, u, src, dst, c, cid, g) -> ConnWrite: ...   # then all outgoing (often no-op)
+    combine = px.monoid.sum_  # how the uses of one weight are reduced (default)
+
+    # contribution: called for every connection that uses the weight; it must
+    # return what `combine` reduces
+    def contribution(self, u, dst, src, c, cid, g) -> Total: ...
+
+    def step(
+        self, c, cid, g, total
+    ) -> ConnWrite: ...  # once per weight, from the combined total; reads no units
+
 
 # PruneConn[GS]: tombstone by predicate
 class MyPrune:
-    def predicate(self, u, c, cid, g) -> Bool[Array, ""]: ...      # True ⇒ prune this edge
+    def predicate(self, u, c, cid, g) -> Bool[Array, ""]: ...  # True ⇒ prune this edge
+
 
 # PruneUnit[GS]: permanent unit pruning (needs Network.unit_capacity)
 class MyUnitPrune:
-    def predicate(self, u, i, g) -> Bool[Array, ""]: ...  # True ⇒ prune unit i (I/O exempt)
+    def predicate(
+        self, u, i, g
+    ) -> Bool[Array, ""]: ...  # True ⇒ prune unit i (I/O exempt)
+
     # the unit is marked PRUNED and its incident edges are tombstoned
+
 
 # AddUnit[GS]: spawn children into free unit slots (needs Network.unit_capacity)
 class MySpawn:
@@ -118,27 +141,39 @@ class MySpawn:
     #   (fires?, child level offset from the parent); the k-th parent by id takes
     #   the k-th lowest free slot; none left ⇒ dropped, state.unit_overflow set
     def init(self, u, child, parent, g) -> UnitWrite: ...  # the child's fields
+
     # the child has no edges until growth adds them (trigger="on_units_added")
+
 
 # ScoreAddConn[GS]: growth from scored candidate pairs
 class MyGrow:
-    max_new_per_level: int = ...   # per source level per step (omit for selection="all")
-    def score(self, u, src, dst, g) -> Float[Array, ""]: ...   # -inf = HARD VETO (never grown)
-    def init(self, u, src, dst, g) -> ConnWrite: ...           # new edge's fields (WEIGHT + yours only)
+    max_new_per_level: int = ...  # per source level per step (omit for selection="all")
+
+    def score(
+        self, u, src, dst, g
+    ) -> Float[Array, ""]: ...  # -inf = HARD VETO (never grown)
+    def init(
+        self, u, src, dst, g
+    ) -> ConnWrite: ...  # new edge's fields (WEIGHT + yours only)
+
     # optional shortlist to avoid the O(num_units^2) grid:
     # candidates = "shortlist" | "shortlist_per_level"; shortlist_size: int
     # def importance(self, u, i, g) -> Float[Array, ""]: ...
     # a boolean rule: px.predicate_add_conn(should_add, init, **knobs)
 
+
 # ProposeAddConn[GS]: growth from sampled proposals (cost follows the churn)
 class MyProposeGrow:
-    max_new_per_level: int = ...     # grown per source level per step, at most
+    max_new_per_level: int = ...  # grown per source level per step, at most
     proposals_per_proposer: int = ...
-    proposer = "per_unit"            # the default | "per_connection" | "global"
+    proposer = "per_unit"  # the default | "per_connection" | "global"
+
     def propose(self, u, i, j, g, rng) -> Proposal: ...  # (src, dst, score)
     # per_connection: propose(u, c, cid, j, g, rng); global: propose(u, j, g, rng)
     # rng: this site's keyed draw stream (rng.uniform(), rng.normal(), ...)
     def init(self, u, src, dst, g) -> ConnWrite: ...
+
+
 # Per-unit proposals are the default growth for networks with unit addition
 # (candidates scale as num_units x P, and a new unit proposes at once);
 # pick per_connection for algorithms that add no units (DeepR).
@@ -159,6 +194,7 @@ class MyProposeGrow:
 #   = px.monoid.sum_ may declare `linear_input = F`; batched steps can then
 #   run it through the CSR layout (cuSPARSE). The declaration is trusted.
 
+
 # ResetGlobal[GS]
 class MyReset:
     def reset(self, g) -> GS: ...
@@ -168,15 +204,15 @@ Wire it onto a network:
 
 ```python
 class Net(px.Network[GS]):
-    forward_pass = MyForward()          # required; the rest are optional
-    backward_pass = MyBackward()
+    forward = MyForward()  # required; the rest are optional
+    backward = MyBackward()
     loss = MyLoss()
-    update_conn = MyUpdate()
-    prune_conn = MyPrune()
-    add_conn = MyGrow()
-    extra_unit_fields = (MY_UNIT_FIELD,)     # FieldSpecs your policies read/write
+    update = px.policies.Update(conn=MyUpdate())
+    prune = px.policies.Prune(conn=MyPrune())
+    grow = px.policies.Grow(conn=MyGrow())
+    extra_unit_fields = (MY_UNIT_FIELD,)  # UnitFields your policies read/write
     extra_conn_fields = (MY_CONN_FIELD,)
-    propagation = px.Propagation.TOPOLOGICAL # or PIPELINE for recurrent nets
+    propagation = px.Propagation.TOPOLOGICAL  # or PIPELINE for recurrent nets
 ```
 
 `__init_subclass__` validates the wiring at class-definition time — a missing
@@ -187,11 +223,15 @@ Direction & ordering facts to get right:
   Both `map` signatures are `(u, dst, src, c, cid, g)`.
 - Phase order is fixed: forward → loss → backward → update_unit → update_conn →
   prune_unit → prune_conn → add_unit → add_conn → reset_global. So an
-  `UpdateConn` can read what `backward` wrote (e.g. `grad_pre_act`),
+  `contribution` can read what `backward` wrote (e.g. `grad_pre_act`),
   `prune_conn` sees `update_conn`'s fresh weights, and growth sees the units
   `add_unit` spawned in the same step.
-- `UpdateConn` runs *all* incoming writes across every bucket before *any*
-  outgoing pass, so the two sub-passes never race.
+- The connection update is one pass: `contribution` for every connection, the
+  contributions reduced per weight by `combine`, then `step` once per weight.
+  `step` reads no units, so whatever it needs from a unit is returned by
+  `contribution` or kept as a field of the connection. Under a batched step the
+  totals are averaged over the batch and `step` is called once, so a total must
+  be floating.
 - A `-inf` (any non-finite) `ScoreAddConn.score` or proposal score is a hard
   veto, distinct from a low finite score.
 - Neither rule kind deduplicates by default: set `dedupe_live = True` to never
@@ -205,48 +245,72 @@ Direction & ordering facts to get right:
 ## §B — An optimizer bundle (`optim/`)
 
 An optimizer is a trait bundle satisfying the `Optimizer` Protocol
-(`optim/__init__.py:47`), not a special object. Read `optim/_adam.py` (stateful,
-three columns) or `optim/_momentum.py` (one column) as the template, then:
+(`optim/__init__.py`), not a special object. Read `optim/_sgd.py` (stateless) as
+the model, then `optim/_adam.py` (stateful, three columns) or
+`optim/_momentum.py` (one column), then:
 
 ```python
 # optim/_myopt.py
+import dataclasses
+
+import jax.numpy as jnp
 import numpy as np
-from plastax._types import ACTIVATION, WEIGHT, ConnIdx, FieldSpec, UnitIdx
-from plastax.views import ConnView, ConnWrite, UnitView
+from jaxtyping import Array, Float
 
-_STATE = FieldSpec.float32("opt/mystate")     # namespace every state column "opt/..."; default 0.0
+from plastax._types import ACTIVATION, WEIGHT, ConnField, ConnIdx, UnitField
+from plastax.optim._contribution import GradientContribution
+from plastax.policies import Update
+from plastax.views import ConnView, ConnWrite
 
-@dataclass(frozen=True)
-class _MyOptUpdateConn:                        # implements UpdateConn[object]
+_STATE = ConnField(
+    "opt/mystate", np.float32
+)  # namespace every state column "opt/..."; default 0.0
+
+
+@dataclasses.dataclass(frozen=True)
+class _MyOptUpdateConn(GradientContribution):
+    # `contribution` (delta rule, grad[dst] * input[src]) and `combine` (sum_) are
+    # inherited; the subclass adds hyperparameters, state fields and the step
     lr: float
-    grad_field: FieldSpec[np.float32]
-    state: FieldSpec[np.float32]
-    def incoming(self, u, dst, src, c, cid, g) -> ConnWrite:
-        del g
-        grad = u[self.grad_field, dst] * u[ACTIVATION, src]   # delta rule (exact for weighted-sum)
-        # ... update state, compute new weight ...
+    state: ConnField[np.float32]
+
+    def step(
+        self, c: ConnView, cid: ConnIdx, g: object, total: Float[Array, ""]
+    ) -> ConnWrite:
+        del g  # one instance serves every global-state type
+        # ... read c[self.state, cid], compute new_state and new_w from `total` ...
         return ConnWrite.of((WEIGHT, new_w), (self.state, new_state))
-    def outgoing(self, u, src, dst, c, cid, g) -> ConnWrite:
-        del u, src, dst, c, cid, g
-        return ConnWrite.of()                  # no-op: work happens in incoming
 
-@dataclass(frozen=True)
-class MyOpt:                                   # the bundle (implements Optimizer)
+
+@dataclasses.dataclass(frozen=True)
+class MyOpt:  # the bundle (implements Optimizer)
     lr: float
-    grad_field: FieldSpec[np.float32]
-    state_fields: tuple[FieldSpec[np.generic], ...] = (_STATE,)
-    needs_step_counter: bool = False           # keep False; True is the untrodden globals path
-    def update_conn(self) -> _MyOptUpdateConn:
-        return _MyOptUpdateConn(self.lr, self.grad_field, _STATE)
+    grad: UnitField[np.float32]
+    input: UnitField[np.float32] = ACTIVATION
+    conn_fields: tuple[ConnField[np.generic], ...] = (_STATE,)
+    unit_fields: tuple[UnitField[np.generic], ...] = ()
+    needs_step_counter: bool = False  # keep False; True is the untrodden globals path
 
-def myopt(lr: float, grad_field: FieldSpec[np.float32]) -> MyOpt:   # factory
-    return MyOpt(lr=lr, grad_field=grad_field)
+    def update(self) -> Update[object]:
+        return Update(
+            conn=_MyOptUpdateConn(
+                grad=self.grad, input=self.input, lr=self.lr, state=_STATE
+            )
+        )
+
+
+def myopt(
+    lr: float, grad: UnitField[np.float32], *, input: UnitField[np.float32] = ACTIVATION
+) -> MyOpt:  # factory
+    return MyOpt(lr=lr, grad=grad, input=input)
 ```
 
 Then register in `optim/__init__.py`: `from ._myopt import MyOpt, myopt` and add
 both to `__all__`. Contract points:
-- Gradient is the **delta rule** `grad_field[dst] * ACTIVATION[src]` unless you
-  genuinely need a different source.
+- The contribution is the **delta rule** `grad[dst] * input[src]`, inherited from
+  `GradientContribution`; `input` defaults to `ACTIVATION`. A rule whose
+  contribution differs subclasses `UpdateConnPolicy` directly, and its
+  `contribution` must return what its own `combine` reduces (the build checks).
 - `g` is `object` and must be `del`'d — never read globals (keeps one instance
   valid for every `GS`). Only set `needs_step_counter=True` if you truly need a
   globals-carried counter, and flag it — no shipped optimizer exercises that
@@ -254,8 +318,8 @@ both to `__all__`. Contract points:
 - State columns default 0.0 so a regrown edge starts at rest (RigL/SET
   semantics) with zero work from the growth policy — do not special-case
   regrow-init in the optimizer.
-- A `Network` using it sets `extra_conn_fields = opt.state_fields` and
-  `update_conn = opt.update_conn()`.
+- A `Network` using it sets `optimizer = myopt(...)`; the network collects the
+  optimizer's fields and takes its update.
 
 ---
 
@@ -271,6 +335,7 @@ def my_layer(n_in: int, n_out: int, *, init: Initializer = _GLOROT_UNIFORM) -> B
         # build int32 from_ids/to_ids USING the passed global offsets (never local 0-based ids),
         # and a float32 weights array of the same length; all host-side numpy/jax.
         return EdgeSet(from_ids=..., to_ids=..., weights=...)
+
     return _EdgeBlock(num_units=n_out, _make_edges=make_edges)
 ```
 
@@ -280,7 +345,7 @@ Contract points:
 - Honor `offset_in`/`offset_out` — `sequential` composes blocks by concatenating
   id spaces; your block must not assume its ids start at 0.
 - You set **initial** weights only (via the `Initializer`); ongoing updates are
-  the optimizer/`UpdateConn`'s job — do not bake a learning rule in here.
+  the optimizer/`UpdateConnPolicy`'s job — do not bake a learning rule in here.
 - Compose via `topology.sequential(input_units(n), my_layer(...), …)` and pass
   to `NetworkBuilder.from_topology`.
 
@@ -336,8 +401,8 @@ Do not consider the change done until:
    thus `docs/api.md`). Update `.agents/architecture.md` if you changed a
    contract or the routing. Docs-in-sync is a review condition.
 4. **Types & lint**: `uv run mypy --strict src` clean; `uv run ruff check` +
-   `ruff format` clean; Google-style docstrings pass pydoclint. Keep `FieldSpec`
-   generics intact.
+   `ruff format` clean; Google-style docstrings pass pydoclint. Keep the
+   `UnitField` / `ConnField` generics intact.
 5. **Review**: run the **`plastax-review`** skill.
 6. **Commit**: `type(scope): subject` with the
    scope from Step 0. A new optimizer is `feat(optim): …`; a topology generator
@@ -351,7 +416,7 @@ Do not consider the change done until:
   null-slot trick instead (invariants #1, #4).
 - Storing a live-edge count, or returning a state leaf whose shape depends on
   live count (invariants #3, #5).
-- Reading `g` in an optimizer, or making `state_fields` non-zero-default and
+- Reading `g` in an optimizer, or making a state field non-zero-default and
   then special-casing regrow (§B).
 - A topology generator that assumes local 0-based ids or sets a learning rule
   (§C).

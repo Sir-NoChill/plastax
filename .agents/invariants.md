@@ -89,8 +89,8 @@ shapes, and dtypes, so XLA can reuse the input buffers in place.
 
 ### 6. Policies are pure, vmapped, per-element
 
-Policy functions (`map`/`apply`, `predicate`, `score`/`init`, `incoming`/
-`outgoing`, …) see only `UnitView`/`ConnView` for one element and return
+Policy functions (`map`/`apply`, `predicate`, `score`/`init`, `contribution`/
+`step`, …) see only `UnitView`/`ConnView` for one element and return
 `UnitWrite`/`ConnWrite`. They never touch raw columns, never see other
 elements, never carry state.
 
@@ -104,10 +104,10 @@ elements, never carry state.
 ### 7. Type discipline: mypy --strict is the gate
 
 `mypy --strict src` must pass; it is the authoritative CI / pre-push gate. `ty`
-is the fast pre-commit pass only. Keep `FieldSpec` generic typing intact end to
+is the fast pre-commit pass only. Keep `UnitField` / `ConnField` generic typing intact end to
 end (views return arrays typed by the spec's `DT`).
 
-- *Why:* the generic `FieldSpec[DT]` chain is what gives type-safe column access;
+- *Why:* the generic `UnitField[DT]` / `ConnField[DT]` chain is what gives type-safe column access;
   weakening it erodes the safety the whole SoA API is built on.
 - *Enforced by:* `.pre-commit-config.yaml` (`ty` on pre-commit, `mypy --strict`
   on pre-push) and CI. If `ty` false-positives on a load-bearing jaxtyping

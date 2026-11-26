@@ -9,10 +9,11 @@ group, ordered roughly by how fundamental they are.
   field (`Columns = dict[str, Array]`), not one struct per element. Units are a
   single `Columns`; connections are a tuple of `Columns`, one per level bucket.
 - **Column** — a single field's array across all slots (e.g. `weight`,
-  `opt/m`). Keyed by `FieldSpec.name`.
-- **`FieldSpec[DT]`** — the descriptor of one column: `name`, numpy `dtype`,
-  `default`. Frozen, hashable, generic over the scalar type `DT`. Built via
-  `FieldSpec.float32/int32/boolean/field`.
+  `opt/m`). Keyed by the field's name.
+- **`UnitField[DT]` / `ConnField[DT]`** — the descriptor of one column of unit
+  or connection state: `name`, numpy `dtype`, `default`. Frozen, hashable,
+  generic over the scalar type `DT`. Built as `px.UnitField[np.float32]("x",
+  default=...)` or `px.UnitField("x", np.float32)`.
 - **Built-in columns** — framework-owned specs: `FROM_ID`, `TO_ID`, `DEAD`
   (conn); `WEIGHT` (conn); `ACTIVATION`, `LEVEL`, `PRUNED` (unit). Their names
   are reserved. `PRUNED` exists only when the net declares a unit capacity.
@@ -74,7 +75,7 @@ group, ordered roughly by how fundamental they are.
   (Python-level, never `lax.cond`).
 - **`StepInputs` / `StepResult`** — the jit input (`inputs`, optional `targets`)
   and output (`state`, `overflow`, `loss`).
-- **View / write record** — `UnitView`/`ConnView` (read, by `(FieldSpec, Idx)`)
+- **View / write record** — `UnitView`/`ConnView` (read, by `(field, Idx)`)
   and `UnitWrite`/`ConnWrite` (write, via `.of(...)`). The only sanctioned way a
   policy touches the arena.
 
@@ -144,13 +145,15 @@ group, ordered roughly by how fundamental they are.
 - **SET** (Sparse Evolutionary Training, Mocanu 2018) — magnitude prune +
   **random** regrow. Random growth needs no gradient over absent edges.
 - **RigL** (Evci 2020) — magnitude prune + **gradient** regrow; the absent-edge
-  gradient is the delta-rule factorization `|grad_field[dst]·activation[src]|`, a
+  gradient is the delta-rule factorization `|grad[dst]·activation[src]|`, a
   local read. SET and RigL differ in exactly the `score` function.
 - **Delta rule** — the per-edge weight gradient `dL/dw =
-  grad_field[dst] · ACTIVATION[src]`, exact for any weighted-sum layer (dense or
+  grad[dst] · input[src]`, with `input` defaulting to `ACTIVATION`, exact for any weighted-sum layer (dense or
   unrolled conv). Every optimizer and RigL's growth use it.
-- **Optimizer bundle** — an `Optimizer` = `UpdateConn` policy + per-connection
-  `state_fields` (`opt/…` columns, default 0) + `needs_step_counter`. State
+- **Optimizer bundle** — an `Optimizer` = an `update()` (an `Update` pair whose
+  `conn` half is a `step` over `GradientContribution`) + per-connection
+  `conn_fields` and `unit_fields` (`opt/…` columns, default 0) +
+  `needs_step_counter`. State
   lives as SoA columns, so it shards for free and auto-zeroes on regrow.
 - **Churn step** — a prune+grow rewiring step (distinct from a train step) that
   holds the live-edge count ~constant. See `examples/dst_sparse.py`.

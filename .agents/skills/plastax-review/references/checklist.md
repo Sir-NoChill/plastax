@@ -29,7 +29,7 @@ project's own docs win over any generic default here: `.agents/invariants.md`,
   single element and return write records? Any raw-column access, cross-element
   read, or instance state beyond hyperparameters is a break. Are `UnitWrite`/
   `ConnWrite` still *not* pytree-registered? (invariant #6)
-- **Type discipline:** does the change keep `FieldSpec[DT]` generics intact end
+- **Type discipline:** does the change keep `UnitField[DT]` / `ConnField[DT]` generics intact end
   to end, and would `mypy --strict` pass? Any new `ty`-ignore explained in
   a comment? (invariant #7)
 - **v1 scope:** does the change implement (even partially) something out of
@@ -67,7 +67,7 @@ project's own docs win over any generic default here: `.agents/invariants.md`,
   consistent with the semantics oracle (the plastax-cpp repo for core passes,
   optax for optimizers)? Would the parity test still hold, and at the right
   tolerance?
-- Is the **delta rule** (`grad_field[dst] * ACTIVATION[src]`) implemented once and
+- Is the **delta rule** (`grad[dst] * input[src]`, in `GradientContribution`) implemented once and
   reused, not re-derived slightly differently in a new optimizer/grow policy?
 - Are monoid identities correct for the dtype (0 / 1 / -inf / +inf)?
 

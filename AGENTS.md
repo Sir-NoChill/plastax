@@ -65,7 +65,7 @@ These are design decisions already made. Violating one is a failed change
    and return `UnitWrite`/`ConnWrite` records — never raw columns, never
    cross-element state.
 7. **Type discipline.** `mypy --strict` must pass (it is the authoritative CI
-   gate; `ty` is the fast pre-commit pass). Keep `FieldSpec` generic typing
+   gate; `ty` is the fast pre-commit pass). Keep `UnitField`/`ConnField` generic typing
    intact end to end.
 8. **Out of v1 scope — do not implement, even partially:** the Scheme-A
    sharded path of unit pruning and addition (both raise
@@ -82,13 +82,13 @@ These are design decisions already made. Violating one is a failed change
 
 | Module | Scope | Responsibility |
 |---|---|---|
-| `_types.py` | `types` | Index NewTypes (`UnitIdx`/`ConnIdx`), `FieldSpec` SoA-column descriptor, built-in columns (`FROM_ID`/`TO_ID`/`DEAD`/`WEIGHT`/`ACTIVATION`/`LEVEL`), `Propagation`, `ShardSpec`. Dependency-graph **leaf** — no plastax imports, no JAX compute. |
+| `_types.py` | `types` | Index NewTypes (`UnitIdx`/`ConnIdx`), `UnitField`/`ConnField` SoA-column descriptors, built-in columns (`FROM_ID`/`TO_ID`/`DEAD`/`WEIGHT`/`ACTIVATION`/`LEVEL`), `Propagation`, `ShardSpec`. Dependency-graph **leaf** — no plastax imports, no JAX compute. |
 | `monoid.py` | `monoid` | `Monoid[Acc]` + `MonoidTree`; named `sum/prod/max/min` lowered to `segment_*`, `combine_pairwise`, `collective` (all-reduce). Arena-agnostic pure algebra. |
 | `state.py` | `state` | Two-tier state: `NetworkStatic` (hashable jit cache key) + `NetworkState[GS]` (mutable SoA pytree). `make_empty_state`, `live_conn_count`, `grow_bucket`. |
-| `views.py` | `views` | `UnitView`/`ConnView` (read, indexed by `(FieldSpec, Idx)`) and `UnitWrite`/`ConnWrite` (write records). Deliberately **not** pytree-registered. |
+| `views.py` | `views` | `UnitView`/`ConnView` (read, indexed by `(UnitField, UnitIdx)` / `(ConnField, ConnIdx)`) and `UnitWrite`/`ConnWrite` (write records). Deliberately **not** pytree-registered. |
 | `network.py` | `network` | `Network` base class: the phase fields (`forward`, `backward`, `loss`, `update`, `optimizer`, `prune`, `grow`, `reset_global`), `__init_subclass__` validation, `Network.resolved()`. For a network with a `topology`: `build` and `init` (trace, resolve, check, refuse what the engine cannot run, materialize), `policy_table()` and `faults()`. The **declarative surface**. |
-| `policies/` | `policies` | The policy `Protocol`s, each ending in `Policy` (`ForwardConnPolicy`, `ForwardUnitPolicy`, `BackwardConnPolicy`, `BackwardUnitPolicy`, `UpdateConnPolicy`, `UpdateUnitPolicy`, `PruneConnPolicy`, `PruneUnitPolicy`, `AddUnitPolicy`, `ScoreAddConnPolicy`, `ProposeAddConnPolicy`, `LossPolicy`, `ResetGlobalPolicy`, `BatchReductionPolicy`) + `predicate_add_conn`, and the phase pairs (`Forward`, `Backward`, `Update`, `Prune`, `Grow`). Reachable only as `px.policies.*`. |
-| `sweep.py` | `sweep` | Primitive gather → vmapped map → `segment_reduce` → masked apply, one bucket at a time; conn-update sweeps. The low-level engine. |
+| `policies/` | `policies` | The policy `Protocol`s, each ending in `Policy` (`ForwardConnPolicy`, `ForwardUnitPolicy`, `BackwardConnPolicy`, `BackwardUnitPolicy`, `UpdateConnPolicy` (a `contribution` per use of a weight, a `combine`, one `step`), `UpdateUnitPolicy`, `PruneConnPolicy`, `PruneUnitPolicy`, `AddUnitPolicy`, `ScoreAddConnPolicy`, `ProposeAddConnPolicy`, `LossPolicy`, `ResetGlobalPolicy`, `BatchReductionPolicy`) + `predicate_add_conn`, and the phase pairs (`Forward`, `Backward`, `Update`, `Prune`, `Grow`). Reachable only as `px.policies.*`. |
+| `sweep.py` | `sweep` | Primitive gather → vmapped map → `segment_reduce` → masked apply, one bucket at a time; conn-update sweeps (`build_conn_update`: a `contribution` for every connection, `reduce_over_uses`, one `step` per weight). The low-level engine. |
 | `phases.py` | `phases` | `build_phases`: compiles declared traits into the ordered phase tuple (forward → loss → backward → update_unit → update_conn → prune_unit → prune_conn → add_unit → add_conn → reset_global), eliding absent slots. `StepInputs`. |
 | `topo.py` | `topo` | Level assignment (`initial_levels`, `recompute_levels`), `resort` (rebucket after structural change), `capacity_policy`. |
 | `step.py` | `step` | `make_step`: cached assembly, input scatter, jit, donation, Scheme-A `shard_map` wrap. `StepResult`. |
@@ -97,9 +97,9 @@ These are design decisions already made. Violating one is a failed change
 | `topology.py` | `topology` | Host-side topology DSL: `dense`, `conv2d` (unrolled per-edge), `input_units`, `sequential`, `Block`/`EdgeSet`/`Topology`. |
 | `shard.py` | `shard`* | Scheme-B band-partition math (`balanced_level_cut`). Pure numpy. (*commit under `topo`/`step` per `docs/development/scopes.md` — `shard` has no dedicated scope; ask if unsure.) |
 | `layers/` | `layers` | Declaring a network's structure: `Module`, handles (`Units`), the two primitives `CreateUnits` and `CreateConnections`, `Dense`, the build record (`trace`, `Record`), `materialize`. A layer may be given policies of its own: `resolve` gives each block's against the network's (`PolicyTable`), and `check` traces every policy with abstract values and returns the faults (`Fault`). |
-| `optim/` | `optim` | Optimizer *bundles*: `sgd`, `momentum`, `adam`, `adamw`, `rmsprop`. Each = `conn_fields` and `unit_fields` (`opt/…` columns) + `update()`, an `Update` pair. |
+| `optim/` | `optim` | Optimizer *bundles*: `sgd`, `momentum`, `adam`, `adamw`, `rmsprop`. Each = `conn_fields` and `unit_fields` (`opt/…` columns) + `update()`, an `Update` pair whose `conn` half is a `step` over the shared `GradientContribution(grad, input)`. |
 
-**Public API stability boundary** = `src/plastax/__init__.py`'s `__all__` (39
+**Public API stability boundary** = `src/plastax/__init__.py`'s `__all__` (40
 names). Breaking any of them is a `type(scope)!:` change with a
 `BREAKING CHANGE:` footer and a changelog entry (`docs/changelog.md`).
 Names reachable only via submodule import (`plastax.topo.*`, `plastax.shard.*`,

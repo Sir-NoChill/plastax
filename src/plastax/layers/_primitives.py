@@ -184,6 +184,18 @@ class CreateConnections(Module):
     Several calls into the same units all feed those units, and two calls may
     connect the same pair of units, as two connections.
 
+    Every connection has its own weight unless the call is given `weight_shape`.
+    The weights are then an array of that shape, broadcast against the handles as
+    a third operand: connections that differ only along an axis the weights lack,
+    or have as 1, share a weight. There is still one connection for each use.
+
+    ```python
+    # One 2 x 4 weight array used at each of 3 positions: x is (3, 4), y is (3, 2).
+    self.weight(x[..., None, :], y[..., :, None], weight_shape=(2, 4))
+    # One weight for each position, used by all 8 of its connections.
+    self.weight(x[..., None, :], y[..., :, None], weight_shape=(3, 1, 1))
+    ```
+
     Args:
         init: How the block's weights get their first values: an initializer of
             `plastax.init`, or any function `(key, fans) -> weights`. None for the
@@ -229,18 +241,31 @@ class CreateConnections(Module):
         )
 
     # See the note on `CreateUnits.__call__`.
-    def __call__(self, src: Units, dst: Units) -> None:  # ty: ignore[incompatible-mutable-override]
+    def __call__(  # ty: ignore[incompatible-mutable-override]
+        self,
+        src: Units,
+        dst: Units,
+        *,
+        weight_shape: tuple[int, ...] | None = None,
+    ) -> None:
         """Create the connections.
 
         Args:
             src: The source units.
             dst: The destination units.
+            weight_shape: None for a weight of its own on every connection.
+                Otherwise the shape of the block's shared weights, which is the
+                shape the initializer draws. It broadcasts to the shape the
+                handles broadcast to, and each of its axes is as long as that
+                axis of the handles' shape, or 1 to share the weights along it.
 
         Raises:
             TypeError: If `src` or `dst` is not a handle.
-            BuildError: If the two handles come from different traces, or the
-                call creates more connections than the layer's capacity.
-            ShapeError: If the two handles do not broadcast against each other.
+            BuildError: If the two handles come from different traces, the call
+                creates more connections than the layer's capacity, or
+                `weight_shape` is not a tuple of non-negative integers.
+            ShapeError: If the two handles do not broadcast against each other,
+                or `weight_shape` does not broadcast to their shape.
             ValueError: If the same source and destination are paired twice.
         """
         for end in (src, dst):
@@ -288,5 +313,53 @@ class CreateConnections(Module):
                 self.init,
                 self.policies,
                 self.capacity,
+                _weight_shape(path, shape, weight_shape),
             )
         )
+
+
+def _weight_shape(
+    path: tuple[str, ...],
+    shape: tuple[int, ...],
+    weight_shape: object,
+) -> tuple[int, ...] | None:
+    """Check the shape a call was given for its shared weights.
+
+    Args:
+        path: The layer's path, for a message.
+        shape: The shape the call's handles broadcast to.
+        weight_shape: What the call was given, or None.
+
+    Returns:
+        The shape as a tuple of ints, or None for a call that shares nothing.
+
+    Raises:
+        BuildError: If `weight_shape` is not a tuple of non-negative integers.
+        ShapeError: If it does not broadcast to `shape`.
+    """
+    if weight_shape is None:
+        return None
+    where = _show(path)
+    if not isinstance(weight_shape, tuple) or not all(
+        isinstance(n, int | np.integer) and not isinstance(n, bool) and n >= 0
+        for n in weight_shape
+    ):
+        raise BuildError(
+            f"{where} was given weight_shape={weight_shape!r}. It is the shape of "
+            f"the shared weights, a tuple of non-negative integers such as (2, 4); "
+            f"the values of the weights come from `init`"
+        )
+    drawn = tuple(int(n) for n in weight_shape)
+    try:
+        fits = np.broadcast_shapes(drawn, shape) == shape
+    except ValueError:
+        fits = False
+    if not fits:
+        raise ShapeError(
+            f"{where} connects handles that broadcast to {shape} and was given "
+            f"weight_shape={drawn}, which does not broadcast to it. Each axis of "
+            f"weight_shape, counted from the last, is as long as that axis of "
+            f"{shape}, or 1 to share the weights along it; an axis left out at "
+            f"the front is shared"
+        )
+    return drawn

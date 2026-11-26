@@ -67,6 +67,12 @@ class ConnBlock:
         capacity: How many connection slots the layer asked for, as given: a
             number that is at least the block's size, or `Capacity.INITIAL` for
             exactly its size.
+        weight_shape: None when every connection has its own weight. Otherwise
+            the block shares weights, and this is the shape of its weights, which
+            is what its initializer draws. It broadcasts to `shape`: connection
+            `k` uses the weight at `np.unravel_index(k, shape)` with every axis
+            that `weight_shape` lacks or has as 1 taken at 0. `weight_of` gives
+            it. Nothing is stored per connection.
     """
 
     path: tuple[str, ...]
@@ -76,6 +82,61 @@ class ConnBlock:
     init: Initializer | None = None
     policies: ConnPolicies = ConnPolicies()
     capacity: int | Capacity = Capacity.INITIAL
+    weight_shape: tuple[int, ...] | None = None
+
+    def weight_of(self, k: np.ndarray) -> np.ndarray:
+        """Give the weight each of some of the block's connections uses.
+
+        Args:
+            k: Positions of connections in the block, in block order: integers
+                from 0 to the block's size.
+
+        Returns:
+            The weight each uses, as an index into the block's weights flattened
+            in row-major order, in the shape of `k`. For a block that shares
+            nothing, `k` itself: every connection has its own weight.
+        """
+        if self.weight_shape is None:
+            return np.asarray(k)
+        return weight_of(np.asarray(k), self.shape, self.weight_shape)
+
+
+def weight_of(
+    k: np.ndarray, shape: tuple[int, ...], weight_shape: tuple[int, ...]
+) -> np.ndarray:
+    """Give the shared weight a connection uses, from its place in its block.
+
+    The weights broadcast to the block's shape as an array would: a connection at
+    a place along an axis that `weight_shape` lacks, or has as 1, uses the weight
+    at 0 along it. This is integer arithmetic on `k` with constants taken from the
+    two shapes, so it is the same on a numpy or a JAX array of positions.
+
+    ```python
+    # A shared Dense on (3, 4) inputs with 2 features: block (3, 2, 4), weights (2, 4).
+    weight_of(np.arange(24), (3, 2, 4), (2, 4))   # 0 1 ... 7, three times
+    ```
+
+    Args:
+        k: Positions of connections in row-major order over `shape`.
+        shape: The shape of the block.
+        weight_shape: The shape of its weights, which broadcasts to `shape`.
+
+    Returns:
+        The index of each connection's weight into the weights flattened in
+        row-major order, in the shape of `k`.
+    """
+    padded = (1,) * (len(shape) - len(weight_shape)) + tuple(weight_shape)
+    index = np.zeros_like(k)
+    place, stride = 1, 1
+    # From the last axis to the first: the connection's place along each axis of
+    # the block, and, along an axis the weights have, that place's share of the
+    # index.
+    for n, w in zip(reversed(shape), reversed(padded), strict=True):
+        if w != 1:
+            index = index + (k // place) % n * stride
+            stride *= w
+        place *= n
+    return index
 
 
 @dataclass(eq=False)

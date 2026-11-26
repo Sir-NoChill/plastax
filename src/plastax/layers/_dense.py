@@ -38,8 +38,10 @@ class Dense(Module):
     Called with a handle of shape `lead + (n_in,)`, the layer creates
     `lead + (features,)` units. At each position along the leading axes, every one of
     the `n_in` sources is connected to every one of the `features` new units.
-    Positions are not connected to each other, and every connection has its own
-    weight.
+    Positions are not connected to each other. Every connection has its own weight,
+    unless the layer is `shared`: then there is one weight for each pair of a
+    destination feature and a source, used at every position, and one bias for
+    each feature. A shared layer's initializer draws `(features, n_in)` weights.
 
     The layer is four primitives, which give its blocks their paths:
 
@@ -53,6 +55,8 @@ class Dense(Module):
 
     Args:
         features: The length of the last axis of the units the layer creates.
+        shared: Whether the positions along the leading axes share one set of
+            weights. False gives every position its own.
         bias: Whether the layer has a bias.
         init: How the weights get their first values (see `plastax.init`), or None
             for the default.
@@ -88,6 +92,7 @@ class Dense(Module):
         self,
         features: int,
         *,
+        shared: bool = False,
         bias: bool = True,
         init: Initializer | None = None,
         bias_init: Initializer | None = None,
@@ -108,6 +113,7 @@ class Dense(Module):
                 f"Dense takes a number of features of at least 1, got {features}"
             )
         self.features = int(features)
+        self.shared = bool(shared)
         self.bias = bias
         self.init = init
         self.bias_init = bias_init
@@ -191,8 +197,19 @@ class Dense(Module):
 
         y = self.units(shape=(*x.shape[:-1], self.features))
         # Broadcast to `lead + (features, n_in)`: the source varies along the last
-        # axis and the destination along the one before it.
-        self.weight(x[..., None, :], y[..., :, None])
+        # axis and the destination along the one before it. Shared, the weights
+        # are the last two axes, so the leading ones share them; likewise the
+        # bias's last axis.
+        shared = self.shared
+        self.weight(
+            x[..., None, :],
+            y[..., :, None],
+            weight_shape=(self.features, x.shape[-1]) if shared else None,
+        )
         if self.bias:
-            self.bias_weight(self.one(shape=()), y)
+            self.bias_weight(
+                self.one(shape=()),
+                y,
+                weight_shape=(self.features,) if shared else None,
+            )
         return y

@@ -69,11 +69,19 @@ def _check(record: Record, src: np.ndarray, dst: np.ndarray, check_cycle: bool) 
         check_cycle: Whether a cycle is refused here.
 
     Raises:
-        BuildError: If a connection leads into a constant unit, or, with
-            `check_cycle`, if the connections close a cycle.
+        BuildError: If a block shares weights, if a connection leads into a
+            constant unit, or, with `check_cycle`, if the connections close a
+            cycle.
     """
     constants = record.constants
     for block in record.blocks:
+        if block.weight_shape is not None:
+            raise BuildError(
+                f"block {_name(block)} shares weights between its connections "
+                f"(weight_shape={block.weight_shape}), which the engine cannot run "
+                f"yet: a shared layer can be traced and its record read, and not "
+                f"built. Without `shared=True` every connection has its own weight"
+            )
         into = np.isin(block.dst, constants)
         if into.any():
             k = int(np.flatnonzero(into)[0])

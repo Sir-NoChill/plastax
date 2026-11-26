@@ -410,13 +410,6 @@ def test_a_shared_and_a_private_layer_of_the_same_weights_agree() -> None:
 # --------------------------------------------------------------------------- #
 # Refused, by name, until it is built
 # --------------------------------------------------------------------------- #
-def test_an_update_of_a_shared_layer_is_refused() -> None:
-    net = network(shared_layer(), update=px.policies.Update(conn=Halve()))
-
-    with pytest.raises(BuildError, match="fc/weight shares weights.*update policy"):
-        net.build(KEY)
-
-
 def test_a_shared_layer_given_no_update_is_built_beside_one_that_has_it() -> None:
     second = Dense(3, bias=False)
     net = network(
@@ -435,9 +428,284 @@ def test_pruning_in_a_shared_layer_is_refused() -> None:
         net.build(KEY)
 
 
-def test_a_batched_step_over_shared_weights_is_refused() -> None:
-    net = network(shared_layer(), batch_reduction=px.policies.MeanFloatFirstRest())
-    static, _ = net.build(KEY)
+# --------------------------------------------------------------------------- #
+# The update: every use contributes, the uses are combined, one step is taken
+# --------------------------------------------------------------------------- #
+STEPS = px.ConnField[np.int32]("steps")  # how many times `step` ran for the weight
+LAST = px.ConnField[np.float32]("last")  # the last total `step` was given
 
-    with pytest.raises(BuildError, match="shares weights"):
-        px.make_step(net, static, batch_size=2)
+
+class Accumulate(px.policies.UpdateConnPolicy):
+    """w <- w + combine(the source activations of the weight's uses)."""
+
+    def contribution(self, u: Any, dst: Any, src: Any, c: Any, cid: Any, g: Any) -> Any:
+        return u[px.ACTIVATION, src]
+
+    def step(self, c: Any, cid: Any, g: Any, total: Any) -> px.ConnWrite:
+        return px.ConnWrite.of(
+            (px.WEIGHT, c[px.WEIGHT, cid] + total),
+            (STEPS, c[STEPS, cid] + 1),
+            (LAST, total),
+        )
+
+
+class AccumulateMax(Accumulate):
+    combine = px.monoid.max_
+
+
+def updated(update: Any, *layers: Dense, **fields: Any) -> type[px.Network[None]]:
+    layers = layers or (shared_layer(),)
+    return network(
+        *layers,
+        update=px.policies.Update(conn=update),
+        extra_conn_fields=(STEPS, LAST),
+        batch_reduction=px.policies.MeanFloatFirstRest(),
+        **fields,
+    )
+
+
+def stepped(
+    net: type[px.Network[None]],
+    x: np.ndarray = X,
+    *,
+    steps: int = 1,
+    targets: np.ndarray | None = None,
+    layout: str = "auto",
+    kill: Any = None,
+) -> tuple[Any, Any]:
+    """Build `net` and step it. `x` with one more axis than the input is a batch."""
+    static, state = net.build(KEY)
+    if kill is not None:
+        state = kill(state)
+    batch = None if x.ndim == 2 else x.shape[0]
+    step = px.make_step(net, static, batch_size=batch, layout=layout)
+    given = px.StepInputs(
+        inputs=jnp.asarray(x), targets=None if targets is None else jnp.asarray(targets)
+    )
+    for _ in range(steps):
+        state = step(state, given).state
+    return static, state
+
+
+def kernel(state: Any) -> np.ndarray:
+    """The shared layer's weights, which are the first in the store."""
+    return np.asarray(state.shared["weight"])[: D_OUT * D_IN].reshape(D_OUT, D_IN)
+
+
+def test_a_shared_weight_receives_the_sum_over_its_uses() -> None:
+    _, state = stepped(updated(Accumulate()))
+
+    np.testing.assert_allclose(kernel(state), W + X.sum(axis=0)[None, :], rtol=1e-6)
+
+
+def test_combine_may_be_another_monoid() -> None:
+    _, state = stepped(updated(AccumulateMax()))
+
+    np.testing.assert_allclose(kernel(state), W + X.max(axis=0)[None, :], rtol=1e-6)
+
+
+def test_step_runs_once_for_a_weight_and_not_once_for_each_use() -> None:
+    _, state = stepped(updated(Accumulate()))
+
+    np.testing.assert_array_equal(np.asarray(state.shared["steps"]), 1)
+    np.testing.assert_allclose(
+        np.asarray(state.shared["last"]).reshape(D_OUT, D_IN),
+        np.broadcast_to(X.sum(axis=0), (D_OUT, D_IN)),
+        rtol=1e-6,
+    )
+
+
+def test_the_fields_an_update_writes_belong_to_the_weight() -> None:
+    """Read through any use, they are the weight's one value; no use keeps its own."""
+    net = updated(Accumulate())
+    static, state = stepped(net, steps=2)
+
+    assert set(state.shared) == {"weight", "steps", "last"}
+    read = px.inspect.connections(net, (static, state), net.topology.fc)
+    np.testing.assert_array_equal(read.field(STEPS), 2)
+    for bucket in state.conns:
+        np.testing.assert_array_equal(np.asarray(bucket["steps"]), 0)
+        np.testing.assert_array_equal(np.asarray(bucket["weight"]), 0.0)
+
+
+def test_one_update_steps_a_shared_layer_and_a_private_layer() -> None:
+    """The private layer's weights each see their own source; the kernel sees all."""
+    w2 = np.ones((POSITIONS, 3, D_OUT), np.float32)
+    second = Dense(3, bias=False, init=px.init.array(w2))
+    net = updated(Accumulate(), shared_layer(), second)
+    static, state = stepped(net)
+
+    np.testing.assert_allclose(kernel(state), W + X.sum(axis=0)[None, :], rtol=1e-6)
+    hidden = X @ W.T  # the private layer's sources, as they were in the step
+    read = px.inspect.connections(net, (static, state), second)
+    sources = px.inspect.sources(net, second)
+    np.testing.assert_allclose(
+        read.field(px.WEIGHT),
+        1.0 + hidden.reshape(-1)[np.searchsorted(sources, read.src)],
+        rtol=1e-5,
+    )
+    np.testing.assert_array_equal(read.field(STEPS), 1)
+
+
+def test_a_batch_takes_one_step_on_the_mean_of_each_samples_sum() -> None:
+    batch = np.stack([X, 3.0 * X])
+
+    _, state = stepped(updated(Accumulate()), batch)
+
+    np.testing.assert_allclose(
+        kernel(state), W + 2.0 * X.sum(axis=0)[None, :], rtol=1e-6
+    )
+    np.testing.assert_array_equal(np.asarray(state.shared["steps"]), 1)
+
+
+def dead_where(uses: Any) -> Any:
+    """Tombstone the connections whose index in the store `uses` selects."""
+
+    def kill(state: Any) -> Any:
+        conns = tuple(
+            {**b, "dead": b["dead"] | jnp.asarray(uses(np.asarray(b["weight_index"])))}
+            for b in state.conns
+        )
+        return state.__class__(**{**vars(state), "conns": conns})
+
+    return kill
+
+
+def test_a_dead_use_contributes_nothing() -> None:
+    """One use of weight 0 is dead: the weight is stepped with the other two."""
+
+    def first_use_of_weight_zero(index: np.ndarray) -> np.ndarray:
+        chosen = np.zeros(index.shape, bool)
+        chosen[np.flatnonzero(index == 0)[:1]] = True
+        return chosen
+
+    net = updated(Accumulate())
+    static, state = stepped(net, kill=dead_where(first_use_of_weight_zero))
+
+    read = px.inspect.connections(net, (static, state), net.topology.fc)
+    assert read.src.shape == (POSITIONS * D_OUT * D_IN - 1,)
+    np.testing.assert_array_equal(np.asarray(state.shared["steps"]), 1)
+    total = float(np.asarray(state.shared["last"])[0])
+    assert any(np.isclose(total, X[:, 0].sum() - x) for x in X[:, 0])
+    np.testing.assert_allclose(
+        kernel(state).reshape(-1)[1:], (W + X.sum(axis=0)[None, :]).reshape(-1)[1:]
+    )
+
+
+def test_a_weight_with_no_live_use_is_not_stepped() -> None:
+    _, state = stepped(updated(Accumulate()), kill=dead_where(lambda index: index == 0))
+
+    steps = np.asarray(state.shared["steps"])
+    assert steps[0] == 0
+    np.testing.assert_array_equal(steps[1:], 1)
+    assert kernel(state).reshape(-1)[0] == W.reshape(-1)[0]
+
+
+# --------------------------------------------------------------------------- #
+# Gradients: the backward pass through a shared layer, and an optimizer on it
+# --------------------------------------------------------------------------- #
+GRAD = px.UnitField[np.float32]("grad")
+SEED = px.UnitField[np.float32]("seed")
+LR = 0.05
+W2 = (
+    np.arange(POSITIONS * D_OUT, dtype=np.float32).reshape(POSITIONS, 1, D_OUT) - 2.0
+) / 4.0
+TARGET = np.array([[0.5], [-1.0], [0.25]], np.float32)
+
+
+class LinearForward(WeightedSum):
+    linear_input = px.ACTIVATION
+
+
+class SendGrad(px.policies.BackwardConnPolicy):
+    linear_input = GRAD
+
+    def map(self, u: Any, src: Any, dst: Any, c: Any, cid: Any, g: Any) -> Any:
+        return c[px.WEIGHT, cid] * u[GRAD, dst]
+
+
+class KeepGrad(px.policies.BackwardUnitPolicy):
+    combine = px.monoid.sum_
+
+    def apply(self, u: Any, i: Any, g: Any, acc: Any) -> px.UnitWrite:
+        return px.UnitWrite.of((GRAD, acc + u[SEED, i]))
+
+
+class SquaredError(px.policies.LossPolicy):
+    seed_field = SEED
+
+    def calculate_loss(self, u: Any, outputs: Any, targets: Any, g: Any) -> Any:
+        diff = u.gather(px.ACTIVATION, outputs) - targets
+        return 0.5 * jnp.sum(diff * diff), diff
+
+
+def trained(optimizer: Any) -> type[px.Network[None]]:
+    """A shared layer, then a private head: the loss reaches the kernel through both."""
+    head = Dense(1, bias=False, init=px.init.array(W2))
+    return network(
+        shared_layer(),
+        head,
+        forward=px.policies.Forward(conn=LinearForward(), unit=WeightedSum()),
+        backward=px.policies.Backward(conn=SendGrad(), unit=KeepGrad()),
+        loss=SquaredError(),
+        optimizer=optimizer,
+        extra_unit_fields=(GRAD, SEED),
+        batch_reduction=px.policies.MeanFloatFirstRest(),
+    )
+
+
+def loss_of(w: Any, w2: Any, x: Any = X) -> Any:
+    hidden = x @ w.T
+    out = jnp.einsum("pkj,pj->pk", w2, hidden)
+    return 0.5 * jnp.sum((out - TARGET) ** 2)
+
+
+WAYS = [(None, "auto"), (2, "edge_list"), (2, "triton")]  # triton: the XLA product here
+
+
+@pytest.mark.parametrize(("batch", "layout"), WAYS)
+def test_sgd_on_a_shared_layer_takes_the_gradient_summed_over_its_uses(
+    batch: int | None, layout: str
+) -> None:
+    net = trained(px.optim.sgd(LR, GRAD))
+    x = X if batch is None else np.stack([X] * batch)
+    t = TARGET if batch is None else np.stack([TARGET] * batch)
+
+    static, state = stepped(net, x, targets=t, layout=layout)
+
+    g_w, g_w2 = jax.grad(loss_of, argnums=(0, 1))(jnp.asarray(W), jnp.asarray(W2))
+    np.testing.assert_allclose(
+        kernel(state), W - LR * np.asarray(g_w), rtol=1e-4, atol=1e-6
+    )
+    head = net.topology.more[0]
+    read = px.inspect.connections(net, (static, state), head)
+    expected = (W2 - LR * np.asarray(g_w2)).reshape(-1)
+    np.testing.assert_allclose(
+        np.sort(read.field(px.WEIGHT)), np.sort(expected), rtol=1e-4, atol=1e-6
+    )
+
+
+def test_adam_on_a_shared_layer_equals_adam_on_the_one_kernel() -> None:
+    """The moments are the weight's: three steps, against Adam written out."""
+    steps, b1, b2, eps = 3, 0.9, 0.999, 1e-8
+    net = trained(px.optim.adam(LR, GRAD))
+
+    _, state = stepped(net, targets=TARGET, steps=steps)
+
+    params = [jnp.asarray(W), jnp.asarray(W2)]
+    m = [jnp.zeros_like(p) for p in params]
+    v = [jnp.zeros_like(p) for p in params]
+    for t in range(1, steps + 1):
+        grads = jax.grad(loss_of, argnums=(0, 1))(*params)
+        for i, g in enumerate(grads):
+            m[i] = b1 * m[i] + (1 - b1) * g
+            v[i] = b2 * v[i] + (1 - b2) * g * g
+            direction = (m[i] / (1 - b1**t)) / (jnp.sqrt(v[i] / (1 - b2**t)) + eps)
+            params[i] = params[i] - LR * direction
+    np.testing.assert_allclose(
+        kernel(state), np.asarray(params[0]), rtol=1e-4, atol=1e-5
+    )
+    assert {"opt/m", "opt/v", "opt/t"} <= set(state.shared)
+    np.testing.assert_array_equal(
+        np.asarray(state.shared["opt/t"])[: D_OUT * D_IN], steps
+    )

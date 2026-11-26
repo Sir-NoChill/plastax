@@ -100,7 +100,7 @@ a runtime dependency.
 
 Optimizer state lives per connection, so it does the right thing under dynamic
 sparse training (growing and pruning connections while training). When a
-growth policy (`ScoreAddConn` or `ProposeAddConn`) grows a new edge, the framework resets that edge's untouched
+growth policy (`ScoreAddConnPolicy` or `ProposeAddConnPolicy`) grows a new edge, the framework resets that edge's untouched
 fields to each field's default, so a stateful optimizer's moments start at
 zero on a regrown edge -- exactly the "zero the moments for regrown weights"
 that RigL and SET rely on, with no work from the growth policy. A growth policy

@@ -72,30 +72,30 @@ class SwiftTDParams:
 # thesis's streams, 0 on the terminal step of an episodic task).
 KIND_OBSERVATION, KIND_PATTERN, KIND_MEMORY, KIND_OUTPUT, KIND_CONTROL = 0, 1, 2, 3, 4
 
-KIND = px.FieldSpec.int32("swifttd/kind", default=KIND_OBSERVATION)
+KIND = px.UnitField[np.int32]("swifttd/kind", default=KIND_OBSERVATION)
 # The activation at the end of the previous step, `phi_{t-1}`.
-ACT_PREV = px.FieldSpec.float32("swifttd/act_prev")
+ACT_PREV = px.UnitField[np.float32]("swifttd/act_prev")
 # The value the output consumed in its last prediction: the SwiftTD `phi` of
 # the lagged second loop. An observation unit's activation is scattered fresh
 # each step, so the output saw this step's value; a generated unit's stored
 # activation is overwritten by the sweep, so the output saw the previous one.
-ACT_USED = px.FieldSpec.float32("swifttd/act_used")
+ACT_USED = px.UnitField[np.float32]("swifttd/act_used")
 # `act_used` of the previous step. The unit update (which rolls these) runs
 # before the connection update within a step, so the fused update's `phi` of
 # the lagged second loop is this column, while the forward pass (which runs
 # before the roll) reads `act_used` for the same step's value.
-ACT_USED_PREV = px.FieldSpec.float32("swifttd/act_used_prev")
+ACT_USED_PREV = px.UnitField[np.float32]("swifttd/act_used_prev")
 # Output unit only.
-V_OLD = px.FieldSpec.float32("swifttd/v_old")
-DELTA = px.FieldSpec.float32("swifttd/delta")  # the loss seed: delta'_t
-TAU_PREV = px.FieldSpec.float32("swifttd/tau_prev")  # sum exp(beta) phi_{t-1}^2
-B_PREV = px.FieldSpec.float32("swifttd/b_prev")  # sum z phi_{t-1}
-VD_PREV = px.FieldSpec.float32("swifttd/vd_prev")  # sum dw phi_{t-1}
+V_OLD = px.UnitField[np.float32]("swifttd/v_old")
+DELTA = px.UnitField[np.float32]("swifttd/delta")  # the loss seed: delta'_t
+TAU_PREV = px.UnitField[np.float32]("swifttd/tau_prev")  # sum exp(beta) phi_{t-1}^2
+B_PREV = px.UnitField[np.float32]("swifttd/b_prev")  # sum z phi_{t-1}
+VD_PREV = px.UnitField[np.float32]("swifttd/vd_prev")  # sum dw phi_{t-1}
 # The growth-gate inputs of the imprinting learner (estimated tau_t and the
 # number of active tenured sources); unused by SwiftTD alone but part of the
 # one shared accumulator.
-TAU_HAT = px.FieldSpec.float32("swifttd/tau_hat")
-N_ELIG = px.FieldSpec.float32("swifttd/n_elig")
+TAU_HAT = px.UnitField[np.float32]("swifttd/tau_hat")
+N_ELIG = px.UnitField[np.float32]("swifttd/n_elig")
 
 SWIFTTD_UNIT_FIELDS = (
     KIND,
@@ -113,15 +113,15 @@ SWIFTTD_UNIT_FIELDS = (
 
 # Connection columns: the SwiftTD per-feature state, on the edge into the
 # output. `px.WEIGHT` is `w`.
-Z = px.FieldSpec.float32("swifttd/z")
-ZD = px.FieldSpec.float32("swifttd/zd")
-DW = px.FieldSpec.float32("swifttd/dw")
-H = px.FieldSpec.float32("swifttd/h")
-H_OLD = px.FieldSpec.float32("swifttd/h_old")
-H_TEMP = px.FieldSpec.float32("swifttd/h_temp")
-ZBAR = px.FieldSpec.float32("swifttd/zbar")
-P = px.FieldSpec.float32("swifttd/p")
-BETA = px.FieldSpec.float32("swifttd/beta")
+Z = px.ConnField[np.float32]("swifttd/z")
+ZD = px.ConnField[np.float32]("swifttd/zd")
+DW = px.ConnField[np.float32]("swifttd/dw")
+H = px.ConnField[np.float32]("swifttd/h")
+H_OLD = px.ConnField[np.float32]("swifttd/h_old")
+H_TEMP = px.ConnField[np.float32]("swifttd/h_temp")
+ZBAR = px.ConnField[np.float32]("swifttd/zbar")
+P = px.ConnField[np.float32]("swifttd/p")
+BETA = px.ConnField[np.float32]("swifttd/beta")
 
 SWIFTTD_CONN_FIELDS = (Z, ZD, DW, H, H_OLD, H_TEMP, ZBAR, P, BETA)
 
@@ -178,7 +178,7 @@ def output_edge_terms(
 
 def output_values(
     acc: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
-) -> tuple[tuple[px.FieldSpec[np.float32], jax.Array], ...]:
+) -> tuple[tuple[px.UnitField[np.float32], jax.Array], ...]:
     """The output unit's columns from the reduced accumulator, as pairs."""
     v, tau_hat, tau_prev, b_prev, vd_prev, n_elig = acc
     return (
@@ -198,7 +198,7 @@ def output_apply(
     return px.UnitWrite.of(*output_values(acc))
 
 
-EdgeValues = tuple[tuple[px.FieldSpec[np.float32], jax.Array], ...]
+EdgeValues = tuple[tuple[px.ConnField[np.float32], jax.Array], ...]
 
 
 def swifttd_edge_values(

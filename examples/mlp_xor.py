@@ -13,10 +13,11 @@ import warnings
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 import plastax as px
 
-GradPreAct = px.FieldSpec.float32("grad_pre_act")
+GradPreAct = px.UnitField[np.float32]("grad_pre_act")
 # dL/dActivation: MSELoss's declared seed field, written for the output units
 # only and consumed by SigmoidBackward.apply at the output level. The loss
 # never writes the backward accumulator (BackwardPass.apply receives it
@@ -24,7 +25,7 @@ GradPreAct = px.FieldSpec.float32("grad_pre_act")
 # output_ids (every step, always fresh) and permanently 0.0 for every other
 # unit, so -- unlike reusing GradPreAct itself -- it can never carry a stale
 # value from a previous step into a hidden unit's gradient.
-LossGrad = px.FieldSpec.float32("loss_grad")
+LossGrad = px.UnitField[np.float32]("loss_grad")
 
 NUM_HIDDEN = 4
 SEED = 0

@@ -102,34 +102,34 @@ from nonstationary import (
 import plastax as px
 
 # Running average of contribution utility.
-CBP_UTIL = px.FieldSpec.float32("cbp/util")
+CBP_UTIL = px.UnitField[np.float32]("cbp/util")
 # Churns since last reset; gates replacement so a fresh unit can earn utility.
-CBP_AGE = px.FieldSpec.int32("cbp/age")
+CBP_AGE = px.UnitField[np.int32]("cbp/age")
 # 1.0 for units selected for reinitialization this churn.
-CBP_RESET = px.FieldSpec.float32("cbp/reset")
+CBP_RESET = px.UnitField[np.float32]("cbp/reset")
 # The bar a utility must clear: host-written in v0, two-hop local in v1.
 # Always written back so the host can score one against the other.
-CBP_THRESH = px.FieldSpec.float32("cbp/thresh")
+CBP_THRESH = px.UnitField[np.float32]("cbp/thresh")
 # First and second moments of LOG utility over a unit's ELIGIBLE fan-in sources
 # -- hop one of the local rule. Log moments, not the utility mean: the measured
 # utility distribution is log-normal to 0.6% on the rho-quantile, where a
 # half-normal (SET's family) or exponential fit misses by 41-57%.
-CBP_FANIN_LOGU = px.FieldSpec.float32("cbp/fanin_logu")
-CBP_FANIN_LOGU2 = px.FieldSpec.float32("cbp/fanin_logu2")
+CBP_FANIN_LOGU = px.UnitField[np.float32]("cbp/fanin_logu")
+CBP_FANIN_LOGU2 = px.UnitField[np.float32]("cbp/fanin_logu2")
 # Running average of activation. The utility is mean-corrected (|h - f_hat|),
 # because a large but CONSTANT activation carries no information downstream.
-CBP_ACT_AVG = px.FieldSpec.float32("cbp/act_avg")
+CBP_ACT_AVG = px.UnitField[np.float32]("cbp/act_avg")
 # sum |w_in|, the paper's adaptation denominator: heavy incoming weights make a
 # unit harder to repurpose. An INCOMING reduction, where sum|w_out| is outgoing.
-CBP_IN_ABS = px.FieldSpec.float32("cbp/in_abs")
+CBP_IN_ABS = px.UnitField[np.float32]("cbp/in_abs")
 # Bias-corrected utility: written by the trace so host v0 selection and the
 # in-trace reset test rank by the same quantity.
-CBP_UTIL_HAT = px.FieldSpec.float32("cbp/util_hat")
+CBP_UTIL_HAT = px.UnitField[np.float32]("cbp/util_hat")
 # Live incoming-edge count, used to scale reinitialized weights.
-CBP_FANIN = px.FieldSpec.float32("cbp/fanin")
+CBP_FANIN = px.UnitField[np.float32]("cbp/fanin")
 # Monotonic churn counter, the salt for reinit draws. CBP_AGE cannot serve: it
 # is zeroed on every reset, so every reset would hash identically.
-CBP_CURSOR = px.FieldSpec.int32("cbp/cursor")
+CBP_CURSOR = px.UnitField[np.int32]("cbp/cursor")
 
 _UNIT_FIELDS = (
     GradPreAct,
@@ -383,7 +383,7 @@ class CbpReinit(px.policies.UpdateConnPolicy[None]):
 
     def __init__(
         self,
-        state_fields: tuple[px.FieldSpec[np.generic], ...],
+        state_fields: tuple[px.ConnField[np.generic], ...],
         *,
         init_scale: float = 1.0,
     ) -> None:
@@ -413,7 +413,7 @@ class CbpReinit(px.policies.UpdateConnPolicy[None]):
             jnp.maximum(u[CBP_FANIN, dst], jnp.float32(1.0))
         )
         fresh = (_hash01(src, dst, u[CBP_CURSOR, dst]) * 2.0 - 1.0) * scale
-        writes: list[tuple[px.FieldSpec[np.generic], jax.Array]] = [
+        writes: list[tuple[px.ConnField[np.generic], jax.Array]] = [
             (px.WEIGHT, jnp.where(reset, fresh, c[px.WEIGHT, cid]))
         ]
         for spec in self.conn_fields:

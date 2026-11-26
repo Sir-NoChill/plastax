@@ -55,11 +55,11 @@ import plastax as px
 # Running mean of |activation| per unit. Written by the TRAIN forward pass so it
 # reflects what the network actually saw, and read as the dormancy statistic by
 # every method in the study (NE prunes on it; the others report it).
-ACT_EMA = px.FieldSpec.float32("plasticity/act_ema")
+ACT_EMA = px.UnitField[np.float32]("plasticity/act_ema")
 # 1.0 on output units, 0.0 elsewhere: one apply has to branch between a
 # rectified hidden unit and a linear output. NOT derived from LEVEL, which
 # `resort` may renumber as edges are rewired.
-IS_OUT = px.FieldSpec.float32("plasticity/is_out")
+IS_OUT = px.UnitField[np.float32]("plasticity/is_out")
 
 _UNIT_FIELDS = (GradPreAct, LossGrad, SET_THRESH, SET_CURSOR, ACT_EMA, IS_OUT)
 _GROWTH = {"set": RandomGrow, "rigl": GradientGrow}

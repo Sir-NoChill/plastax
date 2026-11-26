@@ -66,13 +66,13 @@ import plastax as px
 
 # Per-unit growth rate: the cosine-annealed fraction of scored candidates that
 # survive thinning. Host-written each cycle, read in the growth score.
-NE_RATE = px.FieldSpec.float32("ne/rate")
+NE_RATE = px.UnitField[np.float32]("ne/rate")
 # Per-unit probability that a dormant unit's incoming edges are pruned this
 # cycle -- the omega cap, expressed locally.
-NE_PRUNE_P = px.FieldSpec.float32("ne/prune_p")
+NE_PRUNE_P = px.UnitField[np.float32]("ne/prune_p")
 # 1.0 on units whose INCOMING transition NE is allowed to modify: the interior
 # only, never the encoder or decoder.
-NE_ELASTIC = px.FieldSpec.float32("ne/elastic")
+NE_ELASTIC = px.UnitField[np.float32]("ne/elastic")
 
 _UNIT_FIELDS = (
     GradPreAct,

@@ -135,26 +135,26 @@ class ImprintingParams:
 
 # Mirrors written by the backward pass (one step stale): the unit's
 # prediction weight and its live out-degree.
-W_OUT = px.FieldSpec.float32("imprint/w_out")
-OUT_DEG = px.FieldSpec.float32("imprint/out_deg")
+W_OUT = px.UnitField[np.float32]("imprint/w_out")
+OUT_DEG = px.UnitField[np.float32]("imprint/out_deg")
 # Pattern: the fraction of inputs that must be active.
-THRESH = px.FieldSpec.float32("imprint/thresh")
+THRESH = px.UnitField[np.float32]("imprint/thresh")
 # Memory: the shift register (bit 0 = active now) and the trigger pattern
 # `((1 << k1) - 1) << k2`.
-PULSE = px.FieldSpec.field("imprint/pulse", np.uint32, np.uint32(0))
-PULSE_PATTERN = px.FieldSpec.field("imprint/pulse_pattern", np.uint32, np.uint32(0))
+PULSE = px.UnitField[np.uint32]("imprint/pulse")
+PULSE_PATTERN = px.UnitField[np.uint32]("imprint/pulse_pattern")
 # Memory: the single input unit; -1 otherwise.
-MEM_SRC = px.FieldSpec.int32("imprint/mem_src", default=-1)
+MEM_SRC = px.UnitField[np.int32]("imprint/mem_src", default=-1)
 # This unit's tenure-track threshold (0 for observation units).
-TRACK_THR = px.FieldSpec.float32("imprint/track_thr")
+TRACK_THR = px.UnitField[np.float32]("imprint/track_thr")
 # The step the unit was generated on; -1 for built units.
-BORN = px.FieldSpec.int32("imprint/born", default=-1)
+BORN = px.UnitField[np.int32]("imprint/born", default=-1)
 # Output only: the deepest level among this step's eligible (active tenured)
 # features. A child spawns one level below it, so every edge growth commits
 # runs deeper -- no edge is ever stale, and no resort runs. Levels carry no
 # other meaning here: generated features read their inputs' previous
 # activations whatever their level, and the output sits at `OUTPUT_LEVEL`.
-MAX_ELIG_LEVEL = px.FieldSpec.int32("imprint/max_elig_level")
+MAX_ELIG_LEVEL = px.UnitField[np.int32]("imprint/max_elig_level")
 
 MAX_LEVELS = 1 << 20
 OUTPUT_LEVEL = MAX_LEVELS - 1
@@ -164,13 +164,13 @@ OUTPUT_LEVEL = MAX_LEVELS - 1
 # signature one and two steps back, and four flags: a live pattern unit
 # with the previous step's signature exists for each `k0`. Pattern units:
 # the signature at birth and the index of their `k0`.
-MIN_ELIG_ID = px.FieldSpec.int32("imprint/min_elig_id")
-ELIG_SIG = px.FieldSpec.int32("imprint/elig_sig")
-ELIG_SIG_PREV = px.FieldSpec.int32("imprint/elig_sig_prev")
-ELIG_SIG_PREV2 = px.FieldSpec.int32("imprint/elig_sig_prev2")
-DUP_FLAGS = tuple(px.FieldSpec.int32(f"imprint/dup{k}") for k in range(4))
-SIG = px.FieldSpec.int32("imprint/sig")
-K0_IDX = px.FieldSpec.int32("imprint/k0_idx", default=-1)
+MIN_ELIG_ID = px.UnitField[np.int32]("imprint/min_elig_id")
+ELIG_SIG = px.UnitField[np.int32]("imprint/elig_sig")
+ELIG_SIG_PREV = px.UnitField[np.int32]("imprint/elig_sig_prev")
+ELIG_SIG_PREV2 = px.UnitField[np.int32]("imprint/elig_sig_prev2")
+DUP_FLAGS = tuple(px.UnitField[np.int32](f"imprint/dup{k}") for k in range(4))
+SIG = px.UnitField[np.int32]("imprint/sig")
+K0_IDX = px.UnitField[np.int32]("imprint/k0_idx", default=-1)
 _NO_UNIT = 1 << 30
 
 
@@ -187,8 +187,8 @@ def _id_hash(i: jax.Array) -> jax.Array:
 # fades when `z < e^beta epsilon_z`, at which point the trace state is zeroed
 # and, if the feature is idle, the feature is removed. A feature that was
 # never active has no trace and is never a removal candidate.
-ELIGIBLE = px.FieldSpec.float32("imprint/eligible")
-DROPPED = px.FieldSpec.float32("imprint/dropped")
+ELIGIBLE = px.ConnField[np.float32]("imprint/eligible")
+DROPPED = px.ConnField[np.float32]("imprint/dropped")
 IMPRINT_CONN_FIELDS = (*SWIFTTD_CONN_FIELDS, ELIGIBLE, DROPPED)
 
 IMPRINT_UNIT_FIELDS = (

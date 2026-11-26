@@ -32,8 +32,8 @@ import plastax as px
 import plastax.layers as pxl
 from plastax.phases import phase_scopes
 
-GRAD = px.FieldSpec("grad", np.float32, 0.0)
-SEED = px.FieldSpec("seed", np.float32, 0.0)
+GRAD = px.UnitField[np.float32]("grad")
+SEED = px.UnitField[np.float32]("seed")
 LR = 1e-3
 
 

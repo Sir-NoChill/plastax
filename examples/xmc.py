@@ -51,14 +51,14 @@ import plastax as px
 
 # 1.0 for a label (output) unit, 0.0 for every other unit. Set once after
 # construction (see `mark_outputs`) and never written by a phase.
-IS_OUT = px.FieldSpec.float32("xmc/is_out")
+IS_OUT = px.UnitField[np.float32]("xmc/is_out")
 
 # The per-unit prune fraction. A COLUMN rather than a trace-time constant so the
 # host can anneal it between cycles without retracing the churn step: both SET
 # (Mocanu 2018) and RigL (Evci 2020) decay the rewiring fraction to zero over
 # training, and a constant fraction right up to the final cycle leaves the net
 # freshly disrupted at the point it is measured.
-ZETA = px.FieldSpec.float32("xmc/zeta")
+ZETA = px.UnitField[np.float32]("xmc/zeta")
 
 _UNIT_FIELDS = (GradPreAct, LossGrad, SET_THRESH, SET_CURSOR, IS_OUT, ZETA)
 _GROWTH = {"set": RandomGrow, "rigl": GradientGrow}

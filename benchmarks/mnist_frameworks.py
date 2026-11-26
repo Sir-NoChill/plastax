@@ -95,8 +95,8 @@ def run_plastax(args: argparse.Namespace, xb: Any, yb: Any) -> dict[str, Any]:
     import plastax as px
     import plastax.layers as pxl
 
-    grad = px.FieldSpec("grad", np.float32, 0.0)
-    seed = px.FieldSpec("seed", np.float32, 0.0)
+    grad = px.UnitField[np.float32]("grad")
+    seed = px.UnitField[np.float32]("seed")
 
     class WeightedSum(px.policies.ForwardConnPolicy):
         linear_input = px.ACTIVATION

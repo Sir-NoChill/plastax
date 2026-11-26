@@ -25,7 +25,7 @@ import plastax as px
 from plastax import phases
 
 G = dict[str, jax.Array]
-MARKED = px.FieldSpec.int32("check/marked")
+MARKED = px.UnitField[np.int32]("check/marked")
 
 
 def _hash01(a: jax.Array, b: jax.Array, c: jax.Array) -> jax.Array:

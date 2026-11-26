@@ -69,8 +69,8 @@ import plastax as px
 # prune threshold (refreshed every churn); cursor = a per-unit rewiring counter,
 # the deterministic salt that makes SET's random growth explore new edges each
 # churn (RigL ignores it).
-SET_THRESH = px.FieldSpec.float32("set/thresh")
-SET_CURSOR = px.FieldSpec.int32("set/cursor")
+SET_THRESH = px.UnitField[np.float32]("set/thresh")
+SET_CURSOR = px.UnitField[np.int32]("set/cursor")
 _EXTRA_UNIT_FIELDS = (GradPreAct, LossGrad, SET_THRESH, SET_CURSOR)
 
 
@@ -135,7 +135,7 @@ class MagnitudeStats(px.policies.ForwardConnPolicy, px.policies.ForwardUnitPolic
 
 # Per-unit prune fraction, as a COLUMN rather than a trace-time constant, so a
 # host-side schedule can change it between cycles without retracing.
-ZETA = px.FieldSpec.float32("dst/zeta")
+ZETA = px.UnitField[np.float32]("dst/zeta")
 
 
 class AnnealedMagnitudeStats(

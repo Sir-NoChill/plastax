@@ -65,11 +65,11 @@ from nonstationary import (
 import plastax as px
 
 # Per-EDGE running-average utility, and its step count for bias correction.
-UPGD_UTIL = px.FieldSpec.float32("upgd/util")
-UPGD_T = px.FieldSpec.float32("upgd/t")
+UPGD_UTIL = px.ConnField[np.float32]("upgd/util")
+UPGD_T = px.ConnField[np.float32]("upgd/t")
 # The scaling denominator, per destination unit: a broadcast global max in v0,
 # a local max over incoming edges in v1.
-UPGD_ETA = px.FieldSpec.float32("upgd/eta")
+UPGD_ETA = px.UnitField[np.float32]("upgd/eta")
 
 _UNIT_FIELDS = (GradPreAct, LossGrad, ACT_EMA, IS_OUT, UPGD_ETA)
 _CONN_FIELDS = (UPGD_UTIL, UPGD_T)

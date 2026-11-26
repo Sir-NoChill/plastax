@@ -2159,7 +2159,9 @@ def build_prune_conn_phase[GS](
         g = state.globals_
 
         def prune_bucket(bucket_conns: Columns, index: int) -> Columns:
-            c_view = ConnView(bucket_conns)
+            # With the store: a predicate that reads a field of a shared weight
+            # sees the weight's value through every use of it.
+            c_view = ConnView(bucket_conns, _store(state))
             dead = bucket_conns[DEAD.name]
             tested = False
             # Each policy tests its own runs of the bucket.

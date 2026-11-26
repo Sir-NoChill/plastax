@@ -668,6 +668,10 @@ def _cached_make_step(
         # phase tuple is still fixed before any equation is emitted.
         if fuse_prune == "off":
             plan = PruneFusionPlan(False, "disabled (fuse_prune='off')")
+        elif static.num_shared:
+            # The fused predicate reads a bucket's columns as they are, which
+            # do not hold a shared weight; the prune phase reads through.
+            plan = PruneFusionPlan(False, "the network shares weights")
         else:
             plan = plan_prune_fusion(net, static, state.globals_, engine=fuse_prune)
         record.plan = plan

@@ -70,6 +70,19 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 
 ### Added
 
+- Shared weights. `layers.Dense(features, shared=True)` uses one weight for each
+  pair of a destination feature and a source at every position along the
+  leading axes, and one bias for each feature; `CreateConnections` takes
+  `weight_shape=`, the shape of a block's weights broadcast against its
+  handles. A policy reads `c[px.WEIGHT, cid]` as before. The update of a shared
+  weight combines the contributions of its live uses and takes one step, and
+  the fields its `step` writes (an optimizer's moments) are kept once, with the
+  weight. Pruning removes one use. A shared layer is refused with a growth
+  policy, under sharding, and in a network that grows connections between any
+  two units.
+- `plastax.inspect`: reading connections, unit fields and counts out of a built
+  network on the host.
+
 - A network may name its initial structure: `topology` (a
   `plastax.layers.Module`), `input_shape` and `globals` as class fields of a
   `Network` subclass. `Network.build(key)` traces and materializes it into

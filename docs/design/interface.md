@@ -128,7 +128,7 @@ px.layers.CreateConnections(*, init=None)    # called with (src, dst); returns n
 
 - Each call creates a **block**: a run of consecutive units, or a run of connections in
   row-major order over the broadcast shape. A block is named by the path of the primitive that
-  made it, and it is what an initializer, a policy set, a capacity and a hint attach to.
+  made it, and it is what an initializer, policies, a capacity and a hint attach to.
 - Two calls may connect the same pair of units, as two connections with two weights. The same
   pair twice within one call is an error.
 
@@ -148,13 +148,14 @@ axes, and every connection has its own weight. A bias is one unit that is always
 learned connection from it to each new unit, in a block of its own. A grid is flattened
 explicitly before a dense layer that should read all of it: `self.head(p.flatten())`.
 
-Further arguments carry structure and hints. None of these is built:
+Further arguments carry structure and hints. Of these only the phase keywords are built,
+and only as declaration (section 2.6):
 
 | Argument | Meaning |
 |---|---|
 | `shared=True` | positions use the same weights (section 3.8) |
 | stride, padding | as in any array library |
-| `conn_policy=`, `unit_policy=` | the policy sets for this layer, overriding the network's |
+| `forward=`, `backward=`, `update=`, `prune=`, `grow=` | the policies for this layer, overriding the network's (section 2.6) |
 | `hint=` | a `px.Hint` (section 4) |
 
 **Open:** which of these the primitives take, and which only the helpers.
@@ -195,7 +196,7 @@ The topology may be written with array notation on handles.
   nothing. Integers for every axis, `h[0]`, select a single unit as a handle with no axes.
 - Operands broadcast as arrays do.
 
-The topology sets the weights of the connections these create. Their policy sets ship with
+The topology sets the weights of the connections these create. Their policies ship with
 plastax and override the network defaults, as pooling's do.
 
 `a + b` always means new summing units and returns a new handle; it never changes `a`. When the
@@ -215,7 +216,7 @@ per element of the broadcast shape.
 
 An input is declared once, as a module-level object, and that object is used wherever the input
 is meant. The declaration is a named handle to a group of input units. An input unit is an
-ordinary unit: it sits in the unit arena, has a policy set, and can be a source of connections
+ordinary unit: it sits in the unit arena, has policies, and can be a source of connections
 like any other. It differs in one way: its activation is written from the step's input data,
 not by a forward policy.
 
@@ -258,18 +259,47 @@ only while the network is being built.
 
 This is expected to be uncommon.
 
-### 2.6 Policy sets on handles
+### 2.6 Policies on layers and handles
 
-Where a network has no global default, or a group of units differs from the global default, the topology gives
-a handle its policy set:
+What a network declares is the default (section 3.1). Where a layer or a group of units
+differs from it, the topology says so where the elements are created (owner, 2026-11-21):
 
+- A layer is given policies the way a network is, by phase: `forward`, `backward`, `update`,
+  `prune`, `grow`. It inherits the network's and may override them.
+- A phase set to `None` on a layer means the layer has none (section 3.9).
+- There is no policy-set object and no `with_policy`.
+- A layer that creates connections and units (`Dense`) takes pairs, as a network does. A
+  half a pair does not give is `px.policies.INHERIT`, the network's; `None` in a half says
+  that kind of element has no policy in that phase.
+- A primitive creates one kind of element and takes that half directly:
+  `CreateConnections(update=X)`, `CreateUnits(prune=None)`.
+- A dense layer's bias connections take the layer's `forward`, `backward` and `update`,
+  and are never pruned or regrown.
+
+<!-- fmt: off -->
 ```python
-obs = obs.with_policy(observation)
+self.middle = px.layers.Dense(
+    N_MIDDLE,
+    update=px.policies.Update(conn=_deepr, unit=_sat),
+    prune=px.policies.Prune(conn=SignCrossPrune(crossed=_deepr.crossed)),   # unit: the network's
+    grow=px.policies.Grow(conn=RandomRegrow(), unit=SplitSaturated(sat=_sat.sat)),
+)
+print(Net.policy_table())      # every layer's policy in every phase, as a Markdown table
 ```
+<!-- fmt: on -->
 
-`with_policy` returns a handle typed by the policy set. An activation applied to a handle
-(`relu(h)`) is the common case of the same thing: it calls the network's unit policy with that
-activation. A single policy can be overridden the same way: `identity(h, loss=ce)`.
+Built as declaration only (2026-11-23): the keywords, what each block of the build record
+holds, and `Net.policy_table()`, which resolves every block against the network. The
+engine runs one set of policies for the whole network, so a network whose layers differ
+from it is refused when it is built, by name. The stages that follow are in
+`plans/20261121T191023Z-layer-policies.md`.
+
+**Open:**
+
+- How a handle is given unit policies. It waits for a use (owner, 2026-11-23).
+- How an activation applied to a handle (`relu(h)`) finds the unit halves it changes.
+  Working answer: by the field `activation`.
+- How a single policy is overridden on a handle (`identity(h, loss=ce)`).
 
 ### 2.7 Populations
 
@@ -318,9 +348,10 @@ once per block when the network is materialized.
   and the same topology give the same weights, and adding a layer does not change the weights
   of the others.
 
-A connection policy set's `init` fills in the other fields, either as fixed values or as a
+The other fields of a connection are filled in by an `init`, either as fixed values or as a
 function. The function is handed the globals and the drawn weight, for a field that depends on
-a hyperparameter or on the weight. It is traced code.
+a hyperparameter or on the weight. It is traced code. **Open:** where that `init` is
+declared. It was a slot of the connection policy set, which no longer exists.
 
 A layer that creates connections at run time (`ReduceAll`) uses its initializer for those too.
 A connection created by a growth policy has no layer initializer; its values come from that
@@ -329,9 +360,9 @@ policy's `init`.
 **Open:** how an initializer is called for connections created at run time, inside the
 compiled step, and what the fan of a shared weight is.
 
-A policy set never sets the weight. Frozen identity connections get their weight from whatever
-creates them: the `MaxPool` layer and the handle operations in the topology, the growth
-policy's `init` for imprint connections.
+A policy's `init` never sets the weight. Frozen identity connections get their weight from
+whatever creates them: the `MaxPool` layer and the handle operations in the topology, the
+growth policy's `init` for imprint connections.
 
 We should note that we will provide standard
 initializers and default initialization within
@@ -361,9 +392,9 @@ class Net(px.Network[Globals]):
 ```
 <!-- fmt: on -->
 
-- `Forward` and `Backward` require both halves. `Update`, `Prune` and `Grow` take either half
-  or both, and one with neither is refused. Every field but `forward` may be `None`, which
-  elides the phase.
+- On a network `Forward` and `Backward` need both halves: there is nothing to inherit the
+  other from. `Update`, `Prune` and `Grow` take either half or both. A pair with neither
+  half is refused. Every field but `forward` may be `None`, which elides the phase.
 - One object that has `map`, `combine` and `apply` may be given as `forward` or `backward`.
   When the class is defined the field is replaced by the pair with that object in both halves,
   so `Net.forward.conn` and `Net.forward.unit` always exist.
@@ -373,10 +404,10 @@ class Net(px.Network[Globals]):
   connection update and one unit update. The network's own state is listed in
   `extra_unit_fields` and `extra_conn_fields` until typed fields (section 3.4) replace them.
 - What a network declares is the default. A layer is given policies the same way a network
-  is, inherits the network's, and may override them. This is not built, and its sections
-  (2.2, 2.6, 3.6, 3.9) are still written for policy sets. Open: a layer's `backward.conn` is
-  reduced at the previous layer's units, so the two layers need a contract on the
-  accumulator, ideally one that types can check.
+  is, inherits the network's, and may override them (section 2.6). Declared and resolved;
+  the engine does not run it yet. Open:
+  a layer's `backward.conn` is reduced at the previous layer's units, so the two layers need
+  a contract on the accumulator, ideally one that types can check (section 3.6).
 
 Dispatch between the policies present in one sweep is a switch: every case is computed for
 every element and one is selected. Laying elements out by policy is a later optimization.
@@ -448,6 +479,27 @@ class UpdateConnPolicy[Total, G](Protocol):
 `step` returns a write and not a new weight, because an update may change many fields of its
 connection.
 
+- **`contribution`** is called for every live use of a weight, with the units at both ends
+  and the connection. It writes nothing.
+- **`combine`** is any monoid; `sum_` is the default and what a gradient rule wants. What
+  `contribution` returns must be what `combine` reduces, checked when the network is built
+  as an accumulator is (section 3.6).
+- **`step`** is called once per weight with the combined total. It reads no units: a
+  shared weight has many destinations, so anything a rule needs from a unit travels in the
+  total, or is kept as a field of the connection. `cid` is a connection's index in its
+  bucket, for a shared weight connection as for a private one. A shared weight's `step`
+  is given its lowest-indexed live use.
+- There is one pass. A rule that needs the source's view reads `src` in `contribution`.
+- A dead connection contributes nothing and is not stepped.
+- **Under a batched step** the contributions are combined over the uses within each
+  sample, the totals are averaged over the batch, and `step` is called once. With `sum_`
+  this is the gradient of the batch-mean loss, as in PyTorch and Flax. A total with a leaf
+  that is not floating is refused under a batch until batching is designed.
+
+An optimizer's contribution is the gradient field at the destination times a field at the
+source: `px.optim.adam(lr=1e-3, grad=GRAD, input=px.ACTIVATION)`. `input` defaults to the
+activation, which is backpropagation; any unit field may be given.
+
 Fields declared by an `UpdateConnPolicy` belong to the weight. They are stored with it, whether
 it is private or shared, and `step` reads them through `c` exactly as it reads `px.WEIGHT`. An
 optimizer's moments are therefore one value per weight, not one per use.
@@ -471,6 +523,24 @@ A field is a column of unit or connection state, declared with its type.
 - A field shared between policies is one module-level object, used by each:
   `GRAD = px.UnitField[np.float32]("grad_pre_act", default=0.0)`.
 - The framework collects the fields from the policies in use.
+
+**The engine's own columns.** Every element has a few columns the engine keeps. They are
+ordinary fields, exported at the top level, and a policy may read them and may write them
+(owner, 2026-11-23). Writing one changes what the engine does next, so it is for a user who
+knows the engine; nothing checks that the result is a network that still makes sense.
+
+| Field | On | dtype | What the engine uses it for |
+|---|---|---|---|
+| `px.ACTIVATION` | units | float32 | a unit's value; written by the forward unit half, and from the step's inputs |
+| `px.LEVEL` | units | int32 | a unit's place in the sorted order |
+| `px.PRUNED` | units | bool | true for a unit slot that holds no live unit; exists only with a unit capacity |
+| `px.WEIGHT` | connections | float32 | a connection's weight |
+| `px.FROM_ID`, `px.TO_ID` | connections | int32 | a connection's source and destination |
+| `px.DEAD` | connections | bool | true for a connection slot that holds no live connection |
+
+A value written to a field must have the field's dtype. A Python number takes the field's
+dtype where that does not change its kind: `0.0` into a float field, `True` into a bool
+field. Anything else is a fault when the network is built (section 6).
 
 Policies depend on each other. The dependency is written as a typed attribute and wired by
 hand, so the type checker sees it.
@@ -523,24 +593,34 @@ def step(self, c, cid, g, total) -> px.ConnWrite:
 
 ### 3.6 Accumulators
 
-A connection policy's `map` produces a value; the unit policy at the other end combines those
+A connection half's `map` produces a value; the unit half at the other end combines those
 values and receives the result in `apply`. The two must agree on the accumulator. A connection
-has two: its forward accumulator must match its destination's unit policy, and its backward
-accumulator its source's. Each trait states its accumulator as a type parameter.
+has two partners: its forward `map` is reduced at its destination, by that unit's forward
+half, and its backward `map` at its source, by that unit's backward half. Each trait states
+its accumulator as a type parameter.
 
-A sweep reduces every connection into one accumulator. When policy sets have different
-accumulators, the network's accumulator is their product: a struct with one part per distinct
-accumulator, which is itself a monoid. The framework builds it. A connection fills its own part
-and leaves the identity in the others; a unit's `apply` is handed its own part.
+On a layer the two halves of `forward` are therefore partners, and the two halves of
+`backward` are not: a layer's `backward.conn` is reduced by the layer before it, and its
+`backward.unit` reduces what the layer after it sends. **Open:** the contract between layers
+that this needs, and whether types can check it
+(`plans/20261121T191023Z-layer-policies.md`).
+
+A sweep reduces every connection into one accumulator. When the policies in one sweep have
+different accumulators, the network's accumulator is their product: a struct with one part
+per distinct accumulator, which is itself a monoid. The framework builds it. A connection
+fills its own part and leaves the identity in the others; a unit's `apply` is handed its own
+part.
 
 A connection attached to a unit that reads a different part would be silently ignored. That is
 never permitted: a mismatch is an error, raised when the network is built. Connections created
-at run time are covered by the same error, because a growth rule states what it can create:
+at run time must be covered by the same error, so it has to be known what a growth rule can
+create:
 
-- Growth carried by a connection policy set (`add=`) creates connections of that set, from the
-  layer's sources to the layer's destinations.
-- Network-level growth names the connection policy set it creates and the unit policy set it
-  may connect into: `ImprintWiring(creates=imprint, into=feature)`.
+- A layer's `grow` creates connections of that layer, from the layer's sources to the layer's
+  destinations.
+- **Open:** which policies an element created by the network's `grow` has, and which units
+  it may connect into. With the sets a rule named both
+  (`ImprintWiring(creates=imprint, into=feature)`); there is no set left to name.
 
 A connection half may declare `linear_input = F`: its `map` is exactly the weight times the
 unit field `F` at the other end. Paired with a unit half whose `combine` is the additive
@@ -570,7 +650,7 @@ Each shipped activation has an analytical derivative; a hand-written one may fal
 `jax.grad`. The derivative need not be the true one (LTU: a step forward, a sigmoid derivative
 backward).
 
-**Max pooling** ships its own policy sets as a layer-wide override. The forward reduce is a
+**Max pooling** ships its own policies as a layer-wide override. The forward reduce is a
 plain max and no winner is stored. Each pooling connection's backward `map` passes the gradient
 when its source's activation equals its destination's, so tied inputs each receive the full
 gradient.
@@ -588,11 +668,23 @@ not try to recognise the pattern. A transformer is a distant use case.
 
 ### 3.8 Shared weights
 
-A shared weight is presented as a shared weight connection. `px.layers.Conv(..., shared=True)`
-creates one shared weight per kernel entry and one connection row per use, each referencing the
-weight. `c[px.WEIGHT, cid]` reads the weight whether it is private or shared.
+A shared weight is presented as a shared weight connection: one weight, and one connection
+row for each use of it. `px.layers.Dense(features, shared=True)` on a handle with leading
+axes creates one weight for each pair of a destination feature and a source, used at every
+position, and one bias for each feature. `c[px.WEIGHT, cid]` reads the weight whether it is
+private or shared.
 
-- Shared weights are local state, stored apart from globals.
+A layer says what it shares by the shape of its weights, broadcast against its handles:
+
+```python
+self.weight(x[..., None, :], y[..., :, None], weight_shape=(features, n_in))
+```
+
+An axis of length 1, or a leading axis the shape lacks, is shared along. The layer's
+initializer draws `weight_shape`, with fans counted as for a kernel.
+
+- Shared weights are local state, stored apart from globals: a store with one row for
+  each shared weight, and on each connection the index of the weight it uses.
     - Well, in the implementation this will be
       something like storing global state anyways,
       unless there is a clever way we could use
@@ -603,21 +695,30 @@ weight. `c[px.WEIGHT, cid]` reads the weight whether it is private or shared.
       state, but that we want to think of it as
       still being local, just that the connection
       has an enforced equality between all edges.
-- The update sums the per-use contributions and takes one step (section 3.3).
-- In a sparse format, pruning one use prunes that connection, and untying copies the value onto
-  it as a private weight.
-- Untying is one-way. A use that has been untied stays untied; there is no retying.
+- **The fields of the update belong to the weight.** Whatever the `step` of a shared
+  layer's update writes is kept once, with the weight: an optimizer's moments are one
+  value for the weight, and every use reads the same. State an update keeps for one use
+  alone does not exist on a shared connection; a use that needs its own is an untied
+  weight.
+- The update calls `contribution` for every live use, combines them with the policy's
+  `combine`, and takes one step (section 3.3). A weight with no live use is not stepped.
+- Pruning one use prunes that connection. The weight and its other uses stay, and a
+  predicate that reads the weight sees the same value through every use.
+- Untying copies the value onto a use as a private weight. It is one-way: a use that has
+  been untied stays untied; there is no retying. Not built.
+- Not built: removing or growing a shared weight at all its uses at once (what pruning a
+  kernel entry means in RigL and in PyTorch's pruning), growth in a shared layer, a
+  shared layer in a sharded network or in one that grows connections between any two
+  units, and `Conv`.
 
 ### 3.9 Frozen connections
 
-There is no frozen flag. A connection keeps the policy set it was created with, and a frozen
-connection is one whose set has no update, prune or growth policy. A frozen set says so
+There is no frozen flag. A connection keeps the policies it was created with, and a frozen
+connection is one with no update, prune or growth policy. The layer that creates it says so
 explicitly, overriding the network's defaults with `None`:
 
 ```python
-pool_conn = px.policies.Conn(
-    forward=WeightedSum(), backward=MaxPoolBackward(), update=None, prune=None, add=None
-)
+self.pool = px.layers.CreateConnections(update=None, prune=None, grow=None)
 ```
 
 An algorithm that needs to freeze and unfreeze implements that within its own policy.
@@ -627,18 +728,18 @@ An algorithm that needs to freeze and unfreeze implements that within its own po
 Growth has two forms, following the rule for every policy: the network's is the default and a
 layer's overrides it.
 
-- The network's `add_conn` may connect any two units. It names what it creates and what it may
-  connect into (section 3.6).
-- A connection policy set may carry its own growth (`add=`). It applies to the layer the set is
-  attached to: a new connection goes from that layer's sources to that layer's destinations,
-  belongs to that set, and uses that layer's slots.
+- The network's `grow` may connect any two units. **Open:** which policies what it creates
+  has (section 3.6).
+- A layer may carry its own `grow`. A new connection goes from that layer's sources to that
+  layer's destinations, has that layer's policies, and uses that layer's slots.
 
-A compiled step cannot raise. A network-level growth proposal into a unit outside the rule's
-`into` set is not created, and is emitted as a non-fatal error: it is added to an error queue
-that the step returns. **Open:** how the queue is held on the device and read back.
+A compiled step cannot raise. A network-level growth proposal into a unit that cannot accept
+the connection is not created, and is emitted as a non-fatal error: it is added to an error
+queue that the step returns. **Open:** how the queue is held on the device and read back.
 
-A policy that creates units names the policy set of its children statically
-(`ImprintSpawn(child=feature)`). A grown unit does not inherit from its parent.
+A grown unit does not inherit from its parent. **Open:** how the policies of a unit created
+by the network's `grow` are stated. With the sets the rule named them
+(`ImprintSpawn(child=feature)`).
 
 A layer that must keep its connection count has exactly as many connection slots as it starts
 with connections. Pruning frees a slot and growth fills free slots, so no counter is held in
@@ -813,13 +914,32 @@ These are raised before the first step, naming what the user wrote. A shape mism
 call, a handle operation, a `reshape` or a `flatten` is raised earlier, at the line that wrote
 it.
 
-- A network policy set to `None` without every layer or handle supplying its own.
+Faults in the policies are found by tracing each policy once with abstract values, with no
+device and before anything is materialized (built 2026-11-23). Every fault is found, and
+one error lists them all; `Net.faults()` returns the same list without raising. Built so
+far:
+
+- A connection's `map` that does not return what the units at its other end combine:
+  forward, the units it ends in; backward, the units it starts from.
+- A policy that writes a field its element does not have, a value of another dtype than
+  the field's, or a value that is not a scalar.
+- A field written under the name of a different field.
+- A policy method that raises when it is called for one element.
+
+A `map` sent to units that have no unit half in that phase is sound: nothing reduces what
+arrives, so it is dropped, and the units' own policies need no change. A frozen layer,
+`Dense(64, backward=None, update=None)`, is written this way; the layer after it is left
+as it is. Leaving such connections out of the sweep, so that they cost nothing, is not
+built.
+
+The rest of this list is what the design requires; not all of it is built.
+
+- A network `forward` left unset without every layer or handle supplying its own.
 - An input declared on the network with no matching `__call__` argument, or the reverse.
 - A reference that is never bound, bound more than once, or bound to more than one unit.
-- A referenced unit whose policy set can prune it.
+- A referenced unit whose policies can prune it.
 - A connection attached to a unit whose policy has a different accumulator.
-- A growth rule whose connection policy set and destination unit policy set have different
-  accumulators.
+- A growth rule whose connections and the units they may end in have different accumulators.
 - A loss whose axis does not exist in the shape the topology returns.
 - A policy that adds units to a layer hinted `DENSE`, or that unties a use of a shared weight
   in one. Pruning and growing connections there is allowed (section 3.10).
@@ -855,8 +975,8 @@ A warning, not an error: `reset_global` is set.
    (section 2.3). To be measured in the feasibility benchmark.
 2. **The error types, and what each message names** (section 6).
 3. **Deferred items** (section 7).
-4. **Which arguments the primitives take** (`conn_policy=`, `unit_policy=`, `hint=`,
-   `shared=`), and which only the helpers (section 2.2).
+4. **Which arguments the primitives take** (the phase keywords, `hint=`, `shared=`), and
+   which only the helpers (section 2.2).
 5. **Random initial wiring**, and where its key comes from (section 2.2).
 6. **Where a block's capacity is written** (section 2.2).
 7. **Initializers for connections created at run time, and the fan of a shared weight**

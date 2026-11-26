@@ -1,6 +1,6 @@
 """plastax: declarative plastic-network traits for JAX."""
 
-from plastax import init, layers, monoid, optim, policies, rng, topology
+from plastax import init, inspect, layers, monoid, optim, policies, rng, topology
 from plastax._types import (
     ACTIVATION,
     DEAD,
@@ -61,6 +61,7 @@ __all__ = [
     "WEIGHT",
     "distribute_state",
     "init",
+    "inspect",
     "layers",
     "make_empty_state",
     "make_step",

@@ -26,6 +26,7 @@ Module scopes (src/plastax/):
 - `rng` — rng.py (counter-based Philox RNG, the cross-library draw contract)
 - `layers` — layers/ (modules, handles, the build record, layer helpers, draw)
 - `init` — init.py (weight initializers, Fans)
+- `inspect` — inspect.py (reading state out of a built network, on the host)
 
 Cross-cutting scopes:
 

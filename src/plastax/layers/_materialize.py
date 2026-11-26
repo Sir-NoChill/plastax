@@ -20,7 +20,13 @@ from jaxtyping import PRNGKeyArray
 
 from plastax import init as px_init
 from plastax import topo
-from plastax._types import ACTIVATION, Capacity, Propagation
+from plastax._types import (
+    ACTIVATION,
+    NOT_SHARED,
+    WEIGHT_INDEX,
+    Capacity,
+    Propagation,
+)
 from plastax.builder import BlockSpan, NetworkBuilder
 from plastax.init import Fans
 from plastax.layers._module import BuildError, _show
@@ -69,19 +75,11 @@ def _check(record: Record, src: np.ndarray, dst: np.ndarray, check_cycle: bool) 
         check_cycle: Whether a cycle is refused here.
 
     Raises:
-        BuildError: If a block shares weights, if a connection leads into a
-            constant unit, or, with `check_cycle`, if the connections close a
-            cycle.
+        BuildError: If a connection leads into a constant unit, or, with
+            `check_cycle`, if the connections close a cycle.
     """
     constants = record.constants
     for block in record.blocks:
-        if block.weight_shape is not None:
-            raise BuildError(
-                f"block {_name(block)} shares weights between its connections "
-                f"(weight_shape={block.weight_shape}), which the engine cannot run "
-                f"yet: a shared layer can be traced and its record read, and not "
-                f"built. Without `shared=True` every connection has its own weight"
-            )
         into = np.isin(block.dst, constants)
         if into.any():
             k = int(np.flatnonzero(into)[0])
@@ -109,6 +107,37 @@ def _check(record: Record, src: np.ndarray, dst: np.ndarray, check_cycle: bool) 
         )
 
 
+def _check_sharing[GS](
+    record: Record, net: type[Network[GS]], spans: list[BlockSpan] | None
+) -> None:
+    """Refuse a network that shares weights where the engine cannot hold them.
+
+    Args:
+        record: The record, which has a block that shares weights.
+        net: The network class.
+        spans: The blocks as the builder is given them, or None when the network
+            keeps no layout.
+
+    Raises:
+        BuildError: If the network is sharded, or grows connections between any
+            two units and so keeps no layout.
+    """
+    block = next(b for b in record.blocks if b.weight_shape is not None)
+    if net.sharding is not None:
+        raise BuildError(
+            f"block {_name(block)} shares weights between its connections and "
+            f"{net.__name__} is sharded. The store of shared weights is not "
+            f"sharded yet; run the network on one device, or without `shared=True`"
+        )
+    if spans is None:
+        raise BuildError(
+            f"block {_name(block)} shares weights between its connections and "
+            f"{net.__name__} grows connections between any two units, so its "
+            f"layers do not keep their own runs of slots. A shared layer needs "
+            f"one; how a shared weight is grown is not decided"
+        )
+
+
 def _weights(
     block: ConnBlock,
     key: PRNGKeyArray,
@@ -125,7 +154,9 @@ def _weights(
         out_degree: For each unit, the connections out of it.
 
     Returns:
-        The weights as a flat float32 array, in block order.
+        The weights as a flat float32 array: in block order, one for each
+        connection, or for a block that shares weights one for each weight, in
+        the row-major order of its `weight_shape`.
 
     Raises:
         BuildError: If the initializer cannot be called with `(key, fans)`, refuses
@@ -134,10 +165,21 @@ def _weights(
     # crc32 and not `hash`, which differs from one process to the next. A block's
     # key depends on its path only, so adding a layer leaves the others' weights.
     block_key = jax.random.fold_in(key, zlib.crc32(_name(block).encode()))
+    # A block that shares draws one value for each weight, and a weight's fans
+    # are those of one of its uses: the connections into the unit that use ends
+    # in, and out of the unit it starts from. For a layer whose uses are alike
+    # that is the fan of the weight array, as it is counted for a kernel.
+    index = block.weight_index
+    shape = block.shape if block.weight_shape is None else block.weight_shape
+    use = (
+        np.arange(block.src.size)
+        if index is None
+        else np.unique(index, return_index=True)[1]
+    )
     fans = Fans(
-        block.shape,
-        in_degree[block.dst].reshape(block.shape),
-        out_degree[block.src].reshape(block.shape),
+        shape,
+        in_degree[block.dst[use]].reshape(shape),
+        out_degree[block.src[use]].reshape(shape),
     )
     initializer = px_init.lecun_normal() if block.init is None else block.init
     try:
@@ -152,7 +194,7 @@ def _weights(
         raise BuildError(f"block {_name(block)}: {error}") from error
 
     numbers = np.issubdtype(drawn.dtype, np.number)
-    if drawn.shape != block.shape or not numbers:
+    if drawn.shape != shape or not numbers:
         got = (
             f"an array of shape {drawn.shape}"
             if numbers
@@ -160,7 +202,7 @@ def _weights(
         )
         raise BuildError(
             f"the initializer of block {_name(block)} returned {got}, not weights of "
-            f"the block's shape {block.shape}. An initializer of px.init is written "
+            f"the block's shape {shape}. An initializer of px.init is written "
             f"with its call, as in `px.init.zeros()`"
         )
     return drawn.astype(np.float32).reshape(-1)
@@ -326,7 +368,29 @@ def materialize[GS](
     in_degree = np.bincount(dst[counted], minlength=record.num_units)
     out_degree = np.bincount(src, minlength=record.num_units)
     drawn = [_weights(block, key, in_degree, out_degree) for block in record.blocks]
-    weights = np.concatenate([np.zeros(0, np.float32), *drawn])
+    sharing = [block.weight_shape is not None for block in record.blocks]
+    # A connection that uses a shared weight keeps no value of its own; its
+    # weight is in the store, block after block, and it names its place there.
+    own = [
+        np.zeros(block.src.size, np.float32) if shares else values
+        for block, values, shares in zip(record.blocks, drawn, sharing, strict=True)
+    ]
+    weights = np.concatenate([np.zeros(0, np.float32), *own])
+    shared_weights: np.ndarray | None = None
+    columns: dict[str, np.ndarray] = {}
+    if any(sharing):
+        _check_sharing(record, net, spans)
+        held = [values for values, shares in zip(drawn, sharing, strict=True) if shares]
+        starts = np.cumsum([0, *(values.size for values in held)])
+        places = iter(starts)
+        index = [
+            np.full(block.src.size, NOT_SHARED, np.int32)
+            if block.weight_index is None
+            else block.weight_index + np.int32(next(places))
+            for block in record.blocks
+        ]
+        shared_weights = np.concatenate(held)
+        columns[WEIGHT_INDEX.name] = np.concatenate(index).astype(np.int32)
 
     inputs = [ids.reshape(-1) for ids in record.inputs.values()]
     outputs = [ids.reshape(-1) for ids in record.outputs]
@@ -340,6 +404,8 @@ def materialize[GS](
         output_ids=tuple(int(i) for ids in outputs for i in ids),
         globals_=globals_,
         extra_unit_columns={ACTIVATION.name: activation},
+        extra_conn_columns=columns,
+        shared_weights=shared_weights,
         capacity_headroom=capacity_headroom,
         capacity_align=capacity_align,
         blocks=spans,

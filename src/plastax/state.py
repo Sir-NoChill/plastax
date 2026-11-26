@@ -138,6 +138,9 @@ class NetworkStatic:
             topology that does not grow connections of its own. None otherwise:
             a network built from edge arrays has no blocks, and growth between
             arbitrary units moves connections out of their runs.
+        num_shared: how many weights are shared between connections: the
+            length of every column of `NetworkState.shared`. 0 for a network in
+            which every connection has its own weight.
     """
 
     num_units: int = dataclasses.field(metadata=dict(static=True))
@@ -170,6 +173,7 @@ class NetworkStatic:
         default=None, metadata=dict(static=True)
     )
     layout: Layout | None = dataclasses.field(default=None, metadata=dict(static=True))
+    num_shared: int = dataclasses.field(default=0, metadata=dict(static=True))
 
 
 Columns = dict[str, Array]  # keyed by the field's name; one array per SOA tag
@@ -210,6 +214,11 @@ class NetworkState[GS]:
             high-water mark. Slots below it have held a connection; slots
             from it up are the never-used tail that growth spills into once
             a source level's own dead slots run out.
+        shared: the store of shared weights: for each field that belongs to a
+            shared weight, one array with a value for each of the
+            `static.num_shared` weights. A connection that uses one names it in
+            its `weight_index` column. Empty for a network in which every
+            connection has its own weight, which then has no such column.
     """
 
     units: Columns
@@ -230,6 +239,7 @@ class NetworkState[GS]:
     tail_start: Int32[Array, ""] = dataclasses.field(
         default_factory=lambda: jnp.int32(0)
     )
+    shared: Columns = dataclasses.field(default_factory=dict)
 
 
 def _filled_columns(specs: tuple[_Field[Any], ...], capacity: int) -> Columns:

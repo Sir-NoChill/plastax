@@ -151,6 +151,8 @@ def _accumulate_into[GS](
     or None for the whole bucket. `map_fn` is called for the slots of the spans
     only, with each connection's slot in the bucket as its `cid` and a view of
     the whole bucket; each span is one segment reduction folded into `acc`.
+    It also takes `shared`, the network's store of shared weights, or None for
+    a network with none: `map_fn` then reads a shared weight through its view.
     """
 
     def accumulate(
@@ -159,9 +161,10 @@ def _accumulate_into[GS](
         acc: Any,
         g: GS,
         spans: tuple[Span, ...] | None = None,
+        shared: Columns | None = None,
     ) -> Any:
         u_view = UnitView(units)
-        c_view = ConnView(bucket_conns)
+        c_view = ConnView(bucket_conns, shared)
         target_id = bucket_conns[target_col.name]
         other_id = bucket_conns[other_col.name]
         dead = bucket_conns[DEAD.name]

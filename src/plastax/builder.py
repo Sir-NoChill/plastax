@@ -24,6 +24,7 @@ from plastax._types import (
     PRUNED,
     TO_ID,
     WEIGHT,
+    WEIGHT_INDEX,
     ConnField,
     Propagation,
     ShardSpec,
@@ -215,6 +216,7 @@ class NetworkBuilder[GS]:
         capacity_align: int | None = None,
         sharding: ShardSpec | None = None,
         blocks: Sequence[BlockSpan] | None = None,
+        shared_weights: np.ndarray | None = None,
     ) -> tuple[NetworkStatic, NetworkState[GS]]:
         """Build arenas from whole edge-column arrays, no per-edge Python.
 
@@ -280,6 +282,13 @@ class NetworkBuilder[GS]:
                 ``static.layout`` records the runs. None keeps one sort over
                 the whole bucket and records no layout.
 
+            shared_weights: The first values of the network's shared weights, a
+                `(num_shared,)` array, for a network that shares weights
+                between connections; None for one that does not. With it the
+                connections get a `weight_index` column, given in
+                ``extra_conn_columns`` as the weight each edge uses or
+                `NOT_SHARED`, and the state gets its store.
+
         Returns:
             The finalized (NetworkStatic, NetworkState) pair.
 
@@ -293,6 +302,11 @@ class NetworkBuilder[GS]:
                 given (see `BlockSpan`).
         """
         builder = cls(net, globals_)
+        if shared_weights is not None:
+            # The column exists only in a network that shares a weight, so one
+            # that does not keeps its exact column layout.
+            builder._conn_fields = (*builder._conn_fields, WEIGHT_INDEX)
+            builder._settable_conn_fields[WEIGHT_INDEX.name] = WEIGHT_INDEX
         src_arr = np.asarray(from_ids, dtype=np.int32)
         dst_arr = np.asarray(to_ids, dtype=np.int32)
         if src_arr.ndim != 1 or dst_arr.shape != src_arr.shape:
@@ -349,7 +363,7 @@ class NetworkBuilder[GS]:
                 )
             else:
                 unit_columns[name] = given
-        return builder._assemble(
+        static, state = builder._assemble(
             num_units,
             src_arr,
             dst_arr,
@@ -361,6 +375,13 @@ class NetworkBuilder[GS]:
             capacity_align=capacity_align,
             sharding=sharding,
             blocks=blocks,
+        )
+        if shared_weights is None:
+            return static, state
+        store = {WEIGHT.name: jnp.asarray(shared_weights, dtype=WEIGHT.dtype)}
+        return (
+            dataclasses.replace(static, num_shared=int(store[WEIGHT.name].shape[0])),
+            dataclasses.replace(state, shared=store),
         )
 
     def add_unit(self, **field_values: float | int | bool) -> int:

@@ -349,6 +349,17 @@ TO_ID: ConnField[np.int32] = ConnField("to_id", np.int32)
 DEAD: ConnField[np.bool_] = ConnField("dead", np.bool_, default=True)
 WEIGHT: ConnField[np.float32] = ConnField("weight", np.float32)
 
+# Which shared weight a connection uses: its place in the network's store of
+# shared weights (`NetworkState.shared`). A connection with a weight of its own
+# holds `NOT_SHARED`, which is past the end of any store, so a read through it
+# finds nothing and takes the connection's own value. Never a negative number:
+# a negative index counts from the end. The column exists only in a network
+# that shares a weight, and is not exported: no policy names it.
+NOT_SHARED = np.iinfo(np.int32).max
+WEIGHT_INDEX: ConnField[np.int32] = ConnField(
+    "weight_index", np.int32, default=NOT_SHARED
+)
+
 # The engine's own unit columns (accumulator columns are materialized per
 # monoid leaf by the sweep builder, not declared here).
 ACTIVATION: UnitField[np.float32] = UnitField("activation", np.float32)

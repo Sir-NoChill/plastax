@@ -16,7 +16,15 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array, Int32, Shaped
 
-from plastax._types import ConnField, ConnIdx, UnitField, UnitIdx, _Field, _refuse
+from plastax._types import (
+    WEIGHT_INDEX,
+    ConnField,
+    ConnIdx,
+    UnitField,
+    UnitIdx,
+    _Field,
+    _refuse,
+)
 from plastax.state import Columns
 
 DT = TypeVar("DT", bound=np.generic)
@@ -88,9 +96,17 @@ class UnitView:
 
 @dataclasses.dataclass(frozen=True)
 class ConnView:
-    """A typed read view over the connection SOA columns."""
+    """A typed read view over the connection SOA columns.
+
+    Given the network's store of shared weights, a read of a field the store
+    holds goes through the connection's `weight_index`: a connection that uses a
+    shared weight reads the weight's value, the same through every use, and a
+    connection with a weight of its own reads its own. The choice is made for
+    each connection, so any connection of the bucket may be read.
+    """
 
     _cols: Columns
+    _shared: Columns | None = None
 
     def __getitem__(self, key: tuple[ConnField[DT], ConnIdx]) -> Shaped[Array, ""]:
         """Return the scalar value for a field at a connection index.
@@ -103,7 +119,15 @@ class ConnView:
         """
         spec, idx = key
         _require(ConnField, spec, "A connection view")
-        return self._cols[spec.name][idx]
+        own = self._cols[spec.name][idx]
+        if self._shared is None or spec.name not in self._shared:
+            return own
+        # A connection with a weight of its own holds an index past the end of
+        # the store: the fill is read, and not used.
+        held = self._shared[spec.name]
+        index = self._cols[WEIGHT_INDEX.name][idx]
+        through = held.at[index].get(mode="fill", fill_value=0)
+        return jnp.where(index < held.shape[0], through, own)
 
 
 def _named[F: _Field[Any]](

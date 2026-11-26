@@ -18,7 +18,7 @@ import jax.numpy as jnp
 from jax.sharding import PartitionSpec
 from jaxtyping import Array, Bool, Float
 
-from plastax._types import ACTIVATION, Propagation
+from plastax._types import ACTIVATION, Propagation, _refuse
 from plastax.distributed import scheme_a_mesh
 from plastax.network import Network
 from plastax.phases import (
@@ -204,6 +204,13 @@ def make_step[GS](
             first traced if a per-sample phase writes a unit column its
             `batch_reduction` leaves undeclared or declares NOT_BATCHED.
     """
+    if static.num_shared and batch_size is not None:
+        _refuse(
+            "make_step: this network shares weights between connections, and a "
+            "batched step reads the weight column whole, which does not hold a "
+            "shared weight. Batched steps over shared weights are not built yet; "
+            "step the network one sample at a time (batch_size=None)"
+        )
     if batch_size is not None:
         if outputs:
             raise NotImplementedError(

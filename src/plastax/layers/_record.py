@@ -100,6 +100,20 @@ class ConnBlock:
             return np.asarray(k)
         return weight_of(np.asarray(k), self.shape, self.weight_shape)
 
+    @property
+    def weight_index(self) -> np.ndarray | None:
+        """The weight every connection of a sharing block uses, in block order.
+
+        What `weight_of` gives for the whole block, as the `(E,)` `int32` array
+        the engine keeps beside each connection: an index moves with its row,
+        however the rows are ordered when the network is built. None for a block
+        that shares nothing.
+        """
+        if self.weight_shape is None:
+            return None
+        every = np.arange(self.src.size)
+        return weight_of(every, self.shape, self.weight_shape).astype(np.int32)
+
 
 def weight_of(
     k: np.ndarray, shape: tuple[int, ...], weight_shape: tuple[int, ...]

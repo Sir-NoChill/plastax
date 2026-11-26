@@ -439,6 +439,21 @@ def per_sample_written_fields[GS](
     return written
 
 
+def _store(state: NetworkState[Any]) -> Columns | None:
+    """The network's store of shared weights, or None when it has none.
+
+    None, and not an empty store, so that a network with no shared weight is
+    traced exactly as one that could not have any.
+
+    Args:
+        state: the network's state.
+
+    Returns:
+        `state.shared`, or None if it is empty.
+    """
+    return state.shared or None
+
+
 def _bucket_spans(
     spans: tuple[tuple[Span, ...], ...] | None, index: int, bucket: Columns
 ) -> tuple[Span, ...]:
@@ -1055,7 +1070,13 @@ class _Walk:
         return [identity_accumulator(c, self.num_units) for c in self.combines]
 
     def accumulate(
-        self, units: Columns, bucket: Columns, index: int, accs: list[Any], g: Any
+        self,
+        units: Columns,
+        bucket: Columns,
+        index: int,
+        accs: list[Any],
+        g: Any,
+        shared: Columns | None = None,
     ) -> list[Any]:
         """Reduce what one bucket sends into the accumulators.
 
@@ -1065,6 +1086,8 @@ class _Walk:
             index: the bucket.
             accs: the accumulators.
             g: the globals.
+            shared: the store of shared weights, or None for a network with
+                none.
 
         Returns:
             The accumulators with this bucket's connections folded in. Only
@@ -1075,7 +1098,12 @@ class _Walk:
             runs = _bucket_spans(spans, index, bucket)
             if runs:
                 accs[into] = accumulate(
-                    units, bucket, accs[into], g, None if spans is None else runs
+                    units,
+                    bucket,
+                    accs[into],
+                    g,
+                    None if spans is None else runs,
+                    shared,
                 )
         return accs
 
@@ -1320,7 +1348,9 @@ def _build_forward_phase[GS](
         ) -> tuple[NetworkState[GS], Float[Array, ""]]:
             del inputs
             g = state.globals_
-            accs = walk.accumulate(state.units, state.conns[0], 0, walk.identities(), g)
+            accs = walk.accumulate(
+                state.units, state.conns[0], 0, walk.identities(), g, _store(state)
+            )
             new_units, _ = walk.apply(state.units, accs, g, not_input)
             return dataclasses.replace(state, units=new_units), jnp.float32(0.0)
 
@@ -1364,7 +1394,9 @@ def _build_forward_topological_phase[GS](
         unit_level = units[LEVEL.name]
         accs = walk.identities()
         for level_idx in range(num_levels):
-            accs = walk.accumulate(units, state.conns[level_idx], level_idx, accs, g)
+            accs = walk.accumulate(
+                units, state.conns[level_idx], level_idx, accs, g, _store(state)
+            )
             finalize = (unit_level == level_idx + 1) & not_input
             units, accs = walk.apply(units, accs, g, finalize)
         return dataclasses.replace(state, units=units), jnp.float32(0.0)
@@ -1388,7 +1420,9 @@ def _build_backward_phase[GS](
         ) -> tuple[NetworkState[GS], Float[Array, ""]]:
             del inputs
             g = state.globals_
-            accs = walk.accumulate(state.units, state.conns[0], 0, walk.identities(), g)
+            accs = walk.accumulate(
+                state.units, state.conns[0], 0, walk.identities(), g, _store(state)
+            )
             new_units, _ = walk.apply(state.units, accs, g, everyone)
             return dataclasses.replace(state, units=new_units), jnp.float32(0.0)
 
@@ -1446,7 +1480,9 @@ def _build_backward_topological_phase[GS](
         accs = walk.identities()
         units, accs = walk.apply(units, accs, g, (unit_level == num_levels) & not_input)
         for level_idx in range(num_levels - 1, 0, -1):
-            accs = walk.accumulate(units, state.conns[level_idx], level_idx, accs, g)
+            accs = walk.accumulate(
+                units, state.conns[level_idx], level_idx, accs, g, _store(state)
+            )
             finalize = (unit_level == level_idx) & not_input
             units, accs = walk.apply(units, accs, g, finalize)
         return dataclasses.replace(state, units=units), jnp.float32(0.0)

@@ -23,7 +23,15 @@ from typing import Any
 
 import numpy as np
 
-from plastax._types import DEAD, FROM_ID, PRUNED, TO_ID, ConnField, UnitField
+from plastax._types import (
+    DEAD,
+    FROM_ID,
+    PRUNED,
+    TO_ID,
+    WEIGHT_INDEX,
+    ConnField,
+    UnitField,
+)
 from plastax.driver import Driver
 from plastax.layers import BuildError, ConnBlock, Module, Record, UnitBlock
 from plastax.network import Network
@@ -37,7 +45,8 @@ class Connections:
     """Live connections, read from a state.
 
     Every array is in the same order: connection `k` runs from `src[k]` to `dst[k]`.
-    Dead slots are left out.
+    Dead slots are left out. A field that belongs to a shared weight is read
+    through: every connection that uses the weight shows the weight's value.
 
     Attributes:
         src: The source unit id of each connection.
@@ -92,6 +101,14 @@ def connections(
     """
     static, arrays = _split(state)
     buckets = [{k: np.asarray(v) for k, v in b.items()} for b in arrays.conns]
+    # A connection that uses a shared weight keeps no value of its own for the
+    # fields the store holds: it is read through, as a policy reads it.
+    for name, held in arrays.shared.items():
+        store = np.asarray(held)
+        for bucket in buckets:
+            index = bucket[WEIGHT_INDEX.name]
+            uses = index < len(store)
+            bucket[name] = np.where(uses, store[np.where(uses, index, 0)], bucket[name])
     if layer is None:
         slots = [(b, 0, len(b[DEAD.name])) for b in buckets]
     else:

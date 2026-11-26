@@ -353,7 +353,7 @@ class ImprintBackward(px.policies.BackwardConnPolicy[ReaderAcc, Globals]):
         return (jnp.float32(0.0), jnp.float32(1.0))
 
 
-def prediction_init(g: Globals, w: Scalar) -> dict[px.FieldSpec, Scalar]:
+def prediction_init(g: Globals, w: Scalar) -> dict[px.ConnField, Scalar]:
     """Initial values of a new prediction connection's other fields: the initial step size.
 
     The weight itself is set by the topology (the readout layer's initializer, zero) and

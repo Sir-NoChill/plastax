@@ -574,9 +574,10 @@ def materialize_acc_columns(combine: MonoidTree, num_units: int) -> Columns:
 def reduce_over_uses(combine: MonoidTree, totals: Any) -> Any:
     """Reduce the contributions of each weight's uses to the weight's total.
 
-    Every weight is used by exactly one connection today, so a weight's total
-    is its one contribution and `totals` is returned unchanged. A weight shared
-    between connections is reduced here, by `combine`, over its uses.
+    For a network in which every weight is used by one connection: a weight's
+    total is its one contribution, and `totals` is returned unchanged. A
+    network that shares weights does not come here; its uses are reduced
+    across the buckets by `phases.reduce_uses_by_weight`.
 
     Args:
         combine: the update policy's tree of monoids.

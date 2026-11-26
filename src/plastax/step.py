@@ -18,7 +18,7 @@ import jax.numpy as jnp
 from jax.sharding import PartitionSpec
 from jaxtyping import Array, Bool, Float
 
-from plastax._types import ACTIVATION, Propagation, _refuse
+from plastax._types import ACTIVATION, Propagation
 from plastax.distributed import scheme_a_mesh
 from plastax.network import Network
 from plastax.phases import (
@@ -34,6 +34,7 @@ from plastax.phases import (
     per_sample_written_fields,
     plan_prune_fusion,
     reduce_batch_units,
+    resolved_conns,
 )
 from plastax.policies import batch_written_reduction
 from plastax.state import NetworkState, NetworkStatic
@@ -204,13 +205,6 @@ def make_step[GS](
             first traced if a per-sample phase writes a unit column its
             `batch_reduction` leaves undeclared or declares NOT_BATCHED.
     """
-    if static.num_shared and batch_size is not None:
-        _refuse(
-            "make_step: this network shares weights between connections, and a "
-            "batched step reads the weight column whole, which does not hold a "
-            "shared weight. Batched steps over shared weights are not built yet; "
-            "step the network one sample at a time (batch_size=None)"
-        )
     if batch_size is not None:
         if outputs:
             raise NotImplementedError(
@@ -505,21 +499,25 @@ def _batched_step(
             units_b[ACTIVATION.name].at[:, input_ids].set(inputs.inputs)
         )
         losses = jnp.zeros((batch_size,), jnp.float32)
+        # The passes read connections and write only units. Some read a weight
+        # column whole (the linear layouts), so in a network that shares
+        # weights they are given buckets with each shared weight read through.
+        read = dataclasses.replace(state, conns=resolved_conns(state))
         if phases.csr_forward is not None:
-            units_b = phases.csr_forward(state, units_b)
+            units_b = phases.csr_forward(read, units_b)
         else:
-            units_b, c = per_sample(phases.forward, state, units_b, inputs)
+            units_b, c = per_sample(phases.forward, read, units_b, inputs)
             losses = losses + c
         if phases.loss is not None:
-            units_b, c = per_sample(phases.loss, state, units_b, inputs)
+            units_b, c = per_sample(phases.loss, read, units_b, inputs)
             losses = losses + c
         if phases.csr_backward is not None:
-            units_b = phases.csr_backward(state, units_b)
+            units_b = phases.csr_backward(read, units_b)
         elif phases.backward is not None:
-            units_b, c = per_sample(phases.backward, state, units_b, inputs)
+            units_b, c = per_sample(phases.backward, read, units_b, inputs)
             losses = losses + c
         if phases.update_unit is not None:
-            units_b, _ = per_sample(phases.update_unit, state, units_b, inputs)
+            units_b, _ = per_sample(phases.update_unit, read, units_b, inputs)
         if phases.update_conn is not None:
             state = phases.update_conn(state, units_b)
         units = reduce_batch_units(policy, static.unit_fields, units_b, state.units)

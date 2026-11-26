@@ -34,6 +34,7 @@ from plastax._types import (
     PRUNED,
     TO_ID,
     WEIGHT,
+    WEIGHT_INDEX,
     ConnField,
     ConnIdx,
     Propagation,
@@ -569,7 +570,35 @@ def _batched_update_conn_of[GS](
     def sample(units: Columns, b: jax.Array) -> Columns:
         return {name: col[b] for name, col in units.items()}
 
+    def update_shared(state: NetworkState[GS], units_b: Columns) -> NetworkState[GS]:
+        """The same for a network that shares weights."""
+        batch = next(iter(units_b.values())).shape[0]
+        g, conns, shared = state.globals_, state.conns, state.shared
+        num_shared = next(iter(shared.values())).shape[0]
+        runs = _update_runs(conns, spans)
+
+        def of_sample(units: Columns) -> tuple[list[Any], Any]:
+            # Within a sample: every use, then each shared weight's total.
+            parts = _contributions(uc, units, conns, shared, g, runs)
+            return parts, reduce_uses_by_weight(
+                uc.combine, parts, conns, runs, num_shared
+            )
+
+        first = of_sample(sample(units_b, jnp.int32(0)))
+        _require_floating_total(uc, first)
+        summed = jax.lax.fori_loop(
+            1,
+            batch,
+            lambda b, acc: jax.tree.map(jnp.add, acc, of_sample(sample(units_b, b))),
+            first,
+        )
+        parts, totals = jax.tree.map(lambda x: x / jnp.float32(batch), summed)
+        conns, shared = _step_shared(uc, conns, shared, g, runs, parts, totals)
+        return dataclasses.replace(state, conns=conns, shared=shared)
+
     def update(state: NetworkState[GS], units_b: Columns) -> NetworkState[GS]:
+        if state.shared:
+            return update_shared(state, units_b)
         batch = next(iter(units_b.values())).shape[0]
         g = state.globals_
 
@@ -623,6 +652,226 @@ def _batched_update_conn_of[GS](
         return dataclasses.replace(state, conns=conns)
 
     return update
+
+
+def resolved_conns(state: NetworkState[Any]) -> tuple[Columns, ...]:
+    """Every bucket, with the fields of shared weights read through the store.
+
+    For code that reads a column whole (the linear layouts hand the weight
+    column to a sparse product): each connection's value for a field the store
+    holds is its shared weight's, or its own. A network that shares nothing
+    gets its buckets back untouched.
+
+    Args:
+        state: the network's state.
+
+    Returns:
+        The buckets, for reading only: nothing is written back from them.
+    """
+    if not state.shared:
+        return state.conns
+    resolved = []
+    for bucket in state.conns:
+        index = bucket[WEIGHT_INDEX.name]
+        read = dict(bucket)
+        for name, held in state.shared.items():
+            through = held.at[index].get(mode="fill", fill_value=0)
+            read[name] = jnp.where(index < held.shape[0], through, bucket[name])
+        resolved.append(read)
+    return tuple(resolved)
+
+
+# One run of a policy's connections: the bucket and the slots.
+type _Run = tuple[int, Span]
+
+
+def _update_runs(
+    conns: tuple[Columns, ...], spans: tuple[tuple[Span, ...], ...] | None
+) -> list[_Run]:
+    """The runs of slots an update covers, bucket after bucket."""
+    return [
+        (index, span)
+        for index, bucket in enumerate(conns)
+        for span in _bucket_spans(spans, index, bucket)
+    ]
+
+
+def _contributions(
+    policy: Any,
+    units: Columns,
+    conns: tuple[Columns, ...],
+    shared: Columns,
+    g: Any,
+    runs: list[_Run],
+) -> list[Any]:
+    """What every connection of each run contributes to its weight's update.
+
+    Args:
+        policy: the update policy.
+        units: the unit columns.
+        conns: the buckets.
+        shared: the store of shared weights.
+        g: the globals.
+        runs: the runs the policy covers.
+
+    Returns:
+        For each run, `contribution` for each of its slots.
+    """
+    u_view = UnitView(units)
+    parts = []
+    for index, span in runs:
+        bucket = conns[index]
+        c_view = ConnView(bucket, shared)
+
+        def one(d: jax.Array, s_: jax.Array, cid: jax.Array, c: Any = c_view) -> Any:
+            return policy.contribution(
+                u_view, UnitIdx(d), UnitIdx(s_), c, ConnIdx(cid), g
+            )
+
+        parts.append(
+            jax.vmap(one)(
+                cut(bucket[TO_ID.name], span),
+                cut(bucket[FROM_ID.name], span),
+                jnp.arange(*span),
+            )
+        )
+    return parts
+
+
+def _weight_of_live(bucket: Columns, span: Span, num_shared: int) -> jax.Array:
+    """Each slot's shared weight, or `num_shared` for a slot that has none.
+
+    A dead connection and a connection with a weight of its own are both sent
+    past the end, where a reduction or a write drops them.
+    """
+    index = cut(bucket[WEIGHT_INDEX.name], span)
+    dead = cut(bucket[DEAD.name], span)
+    return jnp.where(dead | (index >= num_shared), num_shared, index)
+
+
+def reduce_uses_by_weight(
+    combine: monoid.MonoidTree,
+    parts: list[Any],
+    conns: tuple[Columns, ...],
+    runs: list[_Run],
+    num_shared: int,
+) -> Any:
+    """Reduce the contributions of each shared weight's live uses to its total.
+
+    The uses of a weight may sit in several buckets, so the totals are carried
+    from run to run and combined, as a unit's accumulator is in a pass.
+
+    Args:
+        combine: the update policy's tree of monoids.
+        parts: for each run, the contributions of its slots.
+        conns: the buckets.
+        runs: the runs.
+        num_shared: how many shared weights there are.
+
+    Returns:
+        A tree like `combine`, each leaf a `(num_shared,)` array: the total of
+        every shared weight. A weight with no live use holds the identity.
+    """
+    totals = identity_accumulator(combine, num_shared)
+    for (index, span), part in zip(runs, parts, strict=True):
+        weight = _weight_of_live(conns[index], span, num_shared)
+
+        def fold(
+            leaf: monoid.Monoid[Any],
+            prev: jax.Array,
+            data: jax.Array,
+            weight: jax.Array = weight,
+        ) -> jax.Array:
+            reduced = leaf.segment_reduce(
+                data, weight, num_shared, indices_are_sorted=False
+            )
+            return leaf.combine_pairwise(prev, reduced)
+
+        totals = jax.tree_util.tree_map(fold, combine, totals, part)
+    return totals
+
+
+def _step_shared(
+    policy: Any,
+    conns: tuple[Columns, ...],
+    shared: Columns,
+    g: Any,
+    runs: list[_Run],
+    parts: list[Any],
+    totals: Any,
+) -> tuple[tuple[Columns, ...], Columns]:
+    """Take one step for every weight an update covers, shared or not.
+
+    `step` is evaluated for every connection. A connection with a weight of its
+    own is given its own contribution and its write goes to its row. A
+    connection that uses a shared weight is given that weight's total; every
+    use of a weight computes the same write, and the one from its lowest live
+    use (lowest bucket, then lowest slot) is written to the store. A shared
+    weight with no live use is not stepped.
+
+    Args:
+        policy: the update policy.
+        conns: the buckets.
+        shared: the store of shared weights.
+        g: the globals.
+        runs: the runs the policy covers.
+        parts: for each run, the contributions of its slots.
+        totals: the total of every shared weight (`reduce_uses_by_weight`).
+
+    Returns:
+        The buckets and the store, updated.
+    """
+    num_shared = next(iter(shared.values())).shape[0]
+    capacities = [bucket[DEAD.name].shape[0] for bucket in conns]
+    offsets = [sum(capacities[:index]) for index in range(len(conns))]
+    # The lowest live use of every shared weight, as a slot counted through
+    # the buckets in order.
+    first = jnp.full((num_shared,), jnp.iinfo(jnp.int32).max, jnp.int32)
+    for index, span in runs:
+        weight = _weight_of_live(conns[index], span, num_shared)
+        place = jnp.arange(*span, dtype=jnp.int32) + jnp.int32(offsets[index])
+        first = jnp.minimum(
+            first, jax.ops.segment_min(place, weight, num_segments=num_shared)
+        )
+
+    new_conns = [dict(bucket) for bucket in conns]
+    store = dict(shared)
+    for (index, span), part in zip(runs, parts, strict=True):
+        bucket = conns[index]
+        c_view = ConnView(bucket, shared)
+        cids = jnp.arange(*span)
+        dead = cut(bucket[DEAD.name], span)
+        weight = _weight_of_live(bucket, span, num_shared)
+        uses = weight < num_shared
+
+        def given(own: jax.Array, whole: jax.Array) -> jax.Array:
+            through = whole.at[weight].get(mode="fill", fill_value=0)  # noqa: B023
+            return jnp.where(uses, through.astype(own.dtype), own)  # noqa: B023
+
+        total = jax.tree_util.tree_map(given, part, totals)
+
+        def step(cid: jax.Array, tot: Any, c: Any = c_view) -> dict[str, jax.Array]:
+            return dict(policy.step(c, ConnIdx(cid), g, tot).fields)
+
+        writes = jax.vmap(step)(cids, total)
+        place = cids.astype(jnp.int32) + jnp.int32(offsets[index])
+        is_first = uses & (place == first.at[weight].get(mode="fill", fill_value=-1))
+        to_store = jnp.where(is_first, weight, num_shared)
+        for name, written in writes.items():
+            old = cut(new_conns[index][name], span)
+            if name in store:
+                # The weight's field: a private row writes its own, a shared
+                # row's write goes to the store from its first use alone.
+                kept = jnp.where(dead | uses, old, written)
+                store[name] = (
+                    store[name]
+                    .at[to_store]
+                    .set(written.astype(store[name].dtype), mode="drop")
+                )
+            else:
+                kept = jnp.where(dead, old, written)
+            new_conns[index][name] = put(new_conns[index][name], span, kept)
+    return tuple(new_conns), store
 
 
 def _require_floating_total(policy: object, total: Any) -> None:
@@ -1629,6 +1878,23 @@ def build_update_conn_phase[GS](
         del inputs
         units, g = state.units, state.globals_
         conns = state.conns
+        if state.shared:
+            # A network that shares weights: the uses of a weight are reduced
+            # across the buckets before any step is taken.
+            shared = state.shared
+            num_shared = next(iter(shared.values())).shape[0]
+            for scope in scopes:
+                policy = scope.policy
+                runs = _update_runs(conns, scope.spans)
+                parts = _contributions(policy, units, conns, shared, g, runs)
+                totals = reduce_uses_by_weight(
+                    policy.combine, parts, conns, runs, num_shared
+                )
+                conns, shared = _step_shared(
+                    policy, conns, shared, g, runs, parts, totals
+                )
+            state = dataclasses.replace(state, conns=conns, shared=shared)
+            return state, jnp.float32(0.0)
         for sweep, spans in sweeps:
             conns = tuple(
                 _swept(sweep, units, bucket, g, spans, index)

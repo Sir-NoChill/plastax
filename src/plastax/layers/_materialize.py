@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import dataclasses
 import zlib
+from typing import Any
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 from jaxtyping import PRNGKeyArray
 
@@ -22,10 +24,15 @@ from plastax import init as px_init
 from plastax import topo
 from plastax._types import (
     ACTIVATION,
+    DEAD,
+    FROM_ID,
     NOT_SHARED,
+    TO_ID,
     WEIGHT_INDEX,
     Capacity,
+    ConnIdx,
     Propagation,
+    UnitIdx,
 )
 from plastax.builder import BlockSpan, NetworkBuilder
 from plastax.init import Fans
@@ -33,6 +40,7 @@ from plastax.layers._module import BuildError, _show
 from plastax.layers._record import ConnBlock, Record
 from plastax.network import Network
 from plastax.state import NetworkState, NetworkStatic
+from plastax.views import ConnView, UnitView
 
 
 def _name(block: ConnBlock) -> str:
@@ -136,6 +144,61 @@ def _check_sharing[GS](
             f"layers do not keep their own runs of slots. A shared layer needs "
             f"one; how a shared weight is grown is not decided"
         )
+
+
+def _with_weight_fields[GS](
+    record: Record,
+    net: type[Network[GS]],
+    static: NetworkStatic,
+    state: NetworkState[GS],
+) -> NetworkState[GS]:
+    """Give the store a column for every field that belongs to a shared weight.
+
+    A shared weight owns its value and whatever the `step` of its update
+    writes: an optimizer's moments are then one value for the weight, and not
+    one for each use. `step` is traced with abstract values to find what it
+    writes; nothing is computed.
+
+    Args:
+        record: The record.
+        net: The network class.
+        static: The static configuration the builder made.
+        state: The state the builder made, whose store holds the weights.
+
+    Returns:
+        The state, its store holding each such field at its default.
+    """
+    # Imported here: the resolver imports the record, as this module does.
+    from plastax.layers._resolve import resolve
+
+    views = (state.units, state.conns[0], state.shared, state.globals_)
+    written: set[str] = set()
+    table = resolve(net, record)
+    for block, policies in zip(record.blocks, table.conns, strict=True):
+        update = policies.update
+        if block.weight_shape is None or update is None:
+            continue
+
+        def probe(
+            units: Any, conns: Any, shared: Any, g: Any, update: Any = update
+        ) -> Any:
+            c = ConnView(conns, shared)
+            i = jnp.int32(0)
+            total = update.contribution(
+                UnitView(units), UnitIdx(i), UnitIdx(i), c, ConnIdx(i), g
+            )
+            return dict(update.step(c, ConnIdx(i), g, total).fields)
+
+        written |= set(jax.eval_shape(probe, *views))
+    # The row's ends and its liveness are the use's own, whatever writes them.
+    own = {FROM_ID.name, TO_ID.name, DEAD.name, WEIGHT_INDEX.name}
+    store = dict(state.shared)
+    for field in static.conn_fields:
+        if field.name in written - own and field.name not in store:
+            store[field.name] = jnp.full(
+                (static.num_shared,), np.asarray(field.default), dtype=field.dtype
+            )
+    return dataclasses.replace(state, shared=store)
 
 
 def _weights(
@@ -425,4 +488,6 @@ def materialize[GS](
         output_shape=returned[0] if len(returned) == 1 else None,
         layout=layout,
     )
+    if shared_weights is not None:
+        state = _with_weight_fields(record, net, static, state)
     return static, state

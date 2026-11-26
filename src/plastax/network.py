@@ -508,9 +508,9 @@ def _refuse_unbuilt_sharing(
 ) -> None:
     """Refuse a layer that shares weights and is given a phase not built for it.
 
-    A shared weight is read through in the forward and backward passes. Its
-    update and the pruning of one use are not built, so a sharing block with
-    either is refused, by name, and never run as if its weights were its own.
+    A shared weight is read through in the passes and updated from the sum of
+    its uses. The pruning of one use and growth are not built, so a sharing
+    block with either is refused, by name.
 
     Args:
         cls: the network class.
@@ -518,15 +518,13 @@ def _refuse_unbuilt_sharing(
         record: its traced topology.
 
     Raises:
-        BuildError: if a block that shares weights has an update, a pruning or
-            a growth policy.
+        BuildError: if a block that shares weights has a pruning or a growth
+            policy.
     """
     # Imported here: plastax.layers imports this module.
     from plastax.layers import BuildError
 
     waits = {
-        "update": "the update of a shared weight sums over its uses and takes "
-        "one step, which is not built yet",
         "prune": "pruning one use of a shared weight is not built yet",
         "grow": "how a shared weight is grown is not decided",
     }

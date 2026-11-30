@@ -1,0 +1,206 @@
+"""Connection growth that belongs to one layer: what a layer's rule may say.
+
+A layer given `grow=` grows connections from its own sources to its own
+destinations, into its own free slots. Its rule is a `ProposeAddConnPolicy`
+whose proposer is the layer (`proposer = "per_layer"`). The attributes that
+place the network's growth by level have no meaning inside one layer, and one
+that would not be read is refused here, by name, when the network is built.
+"""
+
+from __future__ import annotations
+
+import inspect
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from plastax.layers._module import BuildError, _show
+from plastax.layers._record import Record
+from plastax.policies import INHERIT, ProposeAddConnPolicy, ScoreAddConnPolicy
+
+PER_LAYER = "per_layer"
+"""The proposer of a layer's rule: `propose(self, u, layer, j, g, rng)`."""
+
+_WINDOW = ("max_level_gap", "direction", "allow_self_loops")
+_PER_LEVEL = ("max_new_per_level", "level_cap_scope")
+_SELECTIONS = ("top_k", "threshold", "all")
+
+_ADVICE = {
+    "kind": (
+        "A layer's growth rule is a ProposeAddConnPolicy (propose, init) or a "
+        "ScoreAddConnPolicy (score, init), and not both."
+    ),
+    "proposer": (
+        "A layer's rule proposes for the layer as a whole: set `proposer = "
+        '"per_layer"` and write `propose(self, u, layer, j, g, rng)`, where '
+        "`layer` is a `px.LayerView` of the layer's sources and destinations. "
+        "The per-unit, per-connection and global proposers are for the "
+        "network's own rule."
+    ),
+    "overflow": (
+        "A layer's growth fills the layer's own free slots and drops what does "
+        "not fit. Giving a full layer more slots is not built: set "
+        '`on_overflow = "drop"` on the rule.'
+    ),
+    "window": (
+        "A layer's rule connects one of the layer's sources to one of its "
+        "destinations, and that takes the place of the window by level. Remove "
+        "the attribute."
+    ),
+    "level": (
+        "A layer's sources are on one level, so there is nothing to cap by "
+        "level: `max_new_per_step` caps what the layer grows in a step. Remove "
+        "the attribute."
+    ),
+    "value": "The value is not one the attribute takes.",
+}
+
+
+@dataclass(frozen=True)
+class _Problem:
+    """One thing a layer's growth rule says that a layer cannot run.
+
+    Attributes:
+        path: The layer's path.
+        policy: The rule's class name.
+        what: What the rule says, as `on_overflow is 'flag'`.
+        advice: The key of what to do about it, in `_ADVICE`.
+    """
+
+    path: tuple[str, ...]
+    policy: str
+    what: str
+    advice: str
+
+
+def _count(value: object) -> bool:
+    """Whether a value is an int of at least 1, and not a bool."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _positional(method: Callable[..., object]) -> int | None:
+    """How many positional arguments a bound method takes; None with `*args`."""
+    parameters = inspect.signature(method).parameters.values()
+    if any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in parameters):
+        return None
+    kinds = (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
+    return sum(1 for p in parameters if p.kind in kinds)
+
+
+def _said(rule: ProposeAddConnPolicy[Any]) -> list[tuple[str, str]]:
+    """What one layer's proposing rule says that a layer cannot run.
+
+    Args:
+        rule: The rule, a `ProposeAddConnPolicy`.
+
+    Returns:
+        Each problem as what the rule says and the key of the advice for it.
+    """
+    found: list[tuple[str, str]] = []
+    proposer = getattr(rule, "proposer", "per_unit")
+    if proposer != PER_LAYER:
+        found.append((f"proposer is {proposer!r}", "proposer"))
+    else:
+        takes = _positional(rule.propose)
+        if takes is not None and takes != 5:
+            found.append((f"propose takes {takes} arguments after self", "proposer"))
+    number: object = getattr(rule, "proposals_per_proposer", None)
+    if not _count(number):
+        found.append(
+            (f"proposals_per_proposer is {number!r}, not an int of at least 1", "value")
+        )
+    overflow = getattr(rule, "on_overflow", "flag")
+    if overflow != "drop":
+        found.append((f"on_overflow is {overflow!r}", "overflow"))
+    found += [(f"sets {name}", "window") for name in _WINDOW if hasattr(rule, name)]
+    found += [(f"sets {name}", "level") for name in _PER_LEVEL if hasattr(rule, name)]
+
+    selection = getattr(rule, "selection", "all")
+    cap: object = getattr(rule, "max_new_per_step", None)
+    if selection not in _SELECTIONS:
+        found.append((f"selection is {selection!r}, not one of {_SELECTIONS}", "value"))
+    if cap is not None and not _count(cap):
+        found.append(
+            (f"max_new_per_step is {cap!r}, not an int of at least 1 or None", "value")
+        )
+    if selection == "top_k" and cap is None:
+        found.append(('selection is "top_k" with no max_new_per_step', "value"))
+    if selection == "threshold" and not callable(getattr(rule, "threshold", None)):
+        found.append(('selection is "threshold" with no threshold(g) method', "value"))
+    trigger: object = getattr(rule, "trigger", "every_step")
+    every = (
+        isinstance(trigger, tuple)
+        and len(trigger) == 2
+        and trigger[0] == "every"
+        and _count(trigger[1])
+    )
+    if not every and trigger not in ("every_step", "on_units_added", "when"):
+        found.append(
+            (
+                f"trigger is {trigger!r}, not 'every_step', ('every', n), "
+                f"'on_units_added' or 'when'",
+                "value",
+            )
+        )
+    if trigger == "when" and not callable(getattr(rule, "when", None)):
+        found.append(("trigger is 'when' with no when(g) method", "value"))
+    for flag in ("dedupe_live", "dedupe_step"):
+        value = getattr(rule, flag, False)
+        if not isinstance(value, bool):
+            found.append((f"{flag} is {value!r}, not a bool", "value"))
+    return found
+
+
+def check_layer_growth(name: str, record: Record) -> None:
+    """Refuse a layer's growth rule that says something a layer cannot run.
+
+    Looks at the rule each layer was given as `grow=`, and not at the
+    network's own. A scoring rule is passed over: whether a layer may have one
+    is not decided.
+
+    Args:
+        name: The network's name, for the message.
+        record: Its traced topology.
+
+    Raises:
+        BuildError: If a layer's rule is both kinds of rule or neither; if a
+            proposing rule's proposer is not the layer, its `on_overflow` is
+            not `"drop"`, or it sets an attribute that places growth by level;
+            or if an attribute it does read has a value it cannot take.
+    """
+    problems: list[_Problem] = []
+    for block in record.blocks:
+        rule = block.policies.grow
+        if rule is INHERIT or rule is None:
+            continue
+        proposes = isinstance(rule, ProposeAddConnPolicy)
+        scores = isinstance(rule, ScoreAddConnPolicy)
+        policy = type(rule).__name__
+        if proposes == scores:
+            what = "has both propose and score" if proposes else "is neither"
+            problems.append(_Problem(block.path, policy, what, "kind"))
+        elif isinstance(rule, ProposeAddConnPolicy):
+            problems += [
+                _Problem(block.path, policy, what, advice)
+                for what, advice in _said(rule)
+            ]
+    if not problems:
+        return
+    width = max(len(p.policy) for p in problems)
+    lines: list[str] = []
+    last: tuple[str, ...] | None = None
+    for p in problems:
+        if p.path != last:
+            lines.append(f"  {_show(p.path)}  (connections)")
+            last = p.path
+        lines.append(f"      grow     {p.policy:<{width}}   {p.what}")
+    advice = list(dict.fromkeys(_ADVICE[p.advice] for p in problems))
+    raise BuildError(
+        f"{name} has a growth rule on a layer that a layer cannot run.\n\n"
+        + "\n".join(lines)
+        + "\n\n"
+        + "\n\n".join(advice)
+    )

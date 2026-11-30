@@ -67,6 +67,11 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
   function kept is `result.records` (None when no `record` is given, where
   the losses used to be returned). `Driver.step` returns a `RunResult` too,
   where it returned None.
+- `Network.policy_table()`: a layer no longer takes the network's `grow` for
+  its connections. The network's rule creates connections that belong to no
+  layer, so the `grow` cell of a block of connections is the layer's own rule
+  or none (`-`), and a `Dense` with a bias no longer counts as differing from
+  a network that grows.
 
 ### Added
 

@@ -351,6 +351,11 @@ class ProposeAddConnPolicy[GS](Protocol):
       step proposes and commits exactly what a single-device step does. A
       unit with no live connections proposes nothing.
     - ``"global"``: one proposer; `propose(u, j, g, rng)`. Order index ``j``.
+    - ``"per_layer"``: the rule of one layer, given to it as ``grow=``, and
+      not a proposer of the network's own rule. The layer is the one
+      proposer; `propose(u, layer, j, g, rng)` with `layer` a
+      `plastax.LayerView` of the layer's sources and destinations. See "On a
+      layer" below.
 
     Each proposal site receives its own counter-based `Rng`
     (see `plastax.rng`), keyed by the network seed, the step counter, the
@@ -375,6 +380,20 @@ class ProposeAddConnPolicy[GS](Protocol):
     proposals equal to a live edge; costs a sort of the live keys every
     growth step) and/or `dedupe_step = True` (keep only the first copy, in
     the total candidate order, of equal proposals within the step).
+
+    **On a layer.** A rule given to a layer connects one of the layer's
+    sources to one of its destinations, and what it grows is stored in the
+    layer's own free slots. Its ``proposer`` is ``"per_layer"`` and its
+    ``on_overflow`` is ``"drop"``: what does not fit in the layer's free slots
+    is discarded and no overflow is flagged. It reads
+    ``proposals_per_proposer``, ``dedupe_live``, ``dedupe_step``,
+    ``selection`` (default ``"all"``; ``"top_k"`` takes its number from
+    ``max_new_per_step``), ``threshold``, ``max_new_per_step``, ``trigger``
+    and ``when``. The attributes that place growth by level
+    (``max_level_gap``, ``direction``, ``allow_self_loops``,
+    ``max_new_per_level``, ``level_cap_scope``) are not read on a layer, and
+    a rule that sets one is refused when the network is built. A layer's
+    growth is checked when the network is built and is not run yet.
 
     Type Args:
         GS: the global state type threaded through the network.

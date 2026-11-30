@@ -408,7 +408,10 @@ class Network[GS]:
 
         Traces the topology and resolves each block's policies against the
         network's: a layer's own where it was given one, the network's
-        otherwise. Nothing is materialized, so it needs no key and works for a
+        otherwise. The growth of connections is the exception: the network's
+        rule creates connections that belong to no layer, so a layer's `grow`
+        is its own rule or none, and the network's rule is in the network's
+        row only. Nothing is materialized, so it needs no key and works for a
         network the engine cannot run yet. `print(Net.policy_table())` gives a
         Markdown table.
 
@@ -516,7 +519,9 @@ def _refuse_unbuilt_sharing(
 
     A shared weight is read through in the passes, updated from the sum of its
     uses, and loses a use when that use is pruned. How one is grown is not
-    decided, so a sharing block with a growth policy is refused, by name.
+    decided, so a sharing block whose layer was given a growth rule is refused,
+    by name. (The network's own rule is not a block's: a sharing block beside
+    it is refused when the record is materialized.)
 
     Args:
         cls: the network class.
@@ -559,8 +564,10 @@ def _refuse_layer_policies(
 
     - a block of connections sent to units that reduce in two different ways;
     - a layer's own growth, other than of connections by a rule that proposes
-      for the layer;
-    - any layer policy in a network that grows connections of its own;
+      for the layer, and a layer's units left out of the network's growth of
+      units;
+    - any layer policy in a network that grows connections of its own, a
+      layer's own growth rule included;
     - unit pruning on a layer of a network with no `unit_capacity`.
 
     Args:
@@ -599,7 +606,9 @@ def _refuse_layer_policies(
     if not overrides:
         return
     # A layer's own connection growth is run for a rule that proposes for the
-    # layer. Every other difference in growth waits.
+    # layer. Every other difference in growth waits. A block of connections
+    # does not inherit `grow`, so its override is always a rule of its own;
+    # only units can be left out of the network's growth.
     groups: list[tuple[list[Any], str]] = [
         (
             [
@@ -610,16 +619,24 @@ def _refuse_layer_policies(
             ],
             "Growth that belongs to one layer is run for connections, with a "
             'rule that proposes for the layer (`proposer = "per_layer"`). A rule '
-            "that scores, the growth of a layer's units, and a layer left out of "
-            "the network's growth are not run yet (layer policies, stages 5 and "
-            "6).",
+            "that scores, the growth of a layer's units, and a layer whose units "
+            "are left out of the network's growth of units are not run yet "
+            "(layer policies, stages 5 and 6).",
         )
     ]
+    # Beside the network's own growth no layer keeps a policy of its own, a
+    # growth rule included. A block of connections never has the network's
+    # rule, so its `grow` is an override only when the layer was given one.
     grow = cls.resolved().grow_conn
     if grow is not None:
         groups.append(
             (
-                [o for o in overrides if o.phase in SCOPED_PHASES],
+                [
+                    o
+                    for o in overrides
+                    if o.phase in SCOPED_PHASES
+                    or (o.kind, o.phase) == ("connections", "grow")
+                ],
                 f"{name} grows connections of its own ({type(grow).__name__}), "
                 f"which may put one in any free slot, so its layers cannot keep "
                 f"policies of their own yet (layer policies, stage 5).",

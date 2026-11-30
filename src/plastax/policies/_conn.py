@@ -392,8 +392,10 @@ class ProposeAddConnPolicy[GS](Protocol):
     and ``when``. The attributes that place growth by level
     (``max_level_gap``, ``direction``, ``allow_self_loops``,
     ``max_new_per_level``, ``level_cap_scope``) are not read on a layer, and
-    a rule that sets one is refused when the network is built. A layer's
-    growth is checked when the network is built and is not run yet.
+    a rule that sets one is refused when the network is built. A proposal
+    with an end outside the layer, or that is not a live unit, is vetoed, and
+    `dedupe_live` looks at the layer's own connections. A layer that grows has
+    its sources on one level, so nothing it grows asks for a resort.
 
     Type Args:
         GS: the global state type threaded through the network.

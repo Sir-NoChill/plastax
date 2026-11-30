@@ -75,6 +75,17 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 
 ### Added
 
+- `px.layers.Conv(features, kernel_size, stride=, padding=, dilation=,
+  shared=True)`: a convolution on connection rows, over a handle of spatial
+  axes and then channels (1D, 2D or more). The kernel is `kernel_size +
+  (channels, features)`, the `HWIO` layout of `jax.lax.conv_general_dilated`,
+  whose padding conventions it follows (`"valid"` by default, `"same"`, or
+  pairs). A tap that falls outside the input is not created, which is an input
+  padded with zeros. `shared=False` gives every tap a weight of its own. It is
+  one connection for every tap of every window, so it is slow at the size of an
+  image; running it as a native convolution is not built.
+- `CreateConnections(src, dst, where=mask)`: pairs of the handles' broadcast
+  that are not created. The weights still broadcast against the whole shape.
 - Pruning and growing a shared weight at all its uses. A `PruneConnPolicy` with
   `per = "weight"`, given to a layer that shares weights, takes
   `predicate(self, c, cid, g)`, is asked once for each weight, and removes a

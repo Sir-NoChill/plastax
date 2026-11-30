@@ -23,6 +23,7 @@ from plastax.policies._conn import (
     PruneConnPolicy,
     ScoreAddConnPolicy,
     UpdateConnPolicy,
+    WeightProposal,
     predicate_add_conn,
 )
 from plastax.policies._globals import ResetGlobalPolicy
@@ -72,5 +73,6 @@ __all__ = [
     "UpdateConnPolicy",
     "UpdateUnitPolicy",
     "batch_written_reduction",
+    "WeightProposal",
     "predicate_add_conn",
 ]

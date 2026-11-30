@@ -360,6 +360,27 @@ for _field in Proposal._fields:
     getattr(Proposal, _field).__doc__ = None
 
 
+class WeightProposal(NamedTuple):
+    """One proposal to grow a shared weight back, at every use of it.
+
+    What a layer that shares weights proposes in place of a pair of units: a
+    weight of the layer that has no live use. See `ProposeAddConnPolicy`, "On
+    a layer that shares weights".
+
+    Attributes:
+        weight: the proposed weight, as `LayerView.weight` or
+            `LayerView.random_weight` gave it (int32 scalar).
+        score: the candidate's priority; ``-inf`` vetoes it.
+    """
+
+    weight: Int32[Array, ""]
+    score: Float[Array, ""]
+
+
+for _field in WeightProposal._fields:
+    getattr(WeightProposal, _field).__doc__ = None
+
+
 @runtime_checkable
 class ProposeAddConnPolicy[GS](Protocol):
     """Connection growth policy: bounded growth from sampled proposals.
@@ -431,6 +452,19 @@ class ProposeAddConnPolicy[GS](Protocol):
     with an end outside the layer, or that is not a live unit, is vetoed, and
     `dedupe_live` looks at the layer's own connections. A layer that grows has
     its sources on one level, so nothing it grows asks for a resort.
+
+    **On a layer that shares weights.** The unit of growth is the weight: a
+    weight with no live use is free, and growing it makes every one of its
+    uses live again. The rule says ``proposes = "weights"`` (``"pairs"`` when
+    absent) and its `propose` returns a `WeightProposal` naming one of the
+    layer's weights (`LayerView.weight`, `LayerView.random_weight`); a
+    proposal for a weight that has a live use is vetoed. Its `init` is
+    `init(self, c, cid, g)`, with no units, and writes fields of the weight;
+    every other field of the weight, an optimizer's moments included, starts
+    again at its default. The layer has the weights it started with, so
+    nothing overflows; ``dedupe_live`` has no meaning and is refused. The
+    layer's pruning, if it has one, is per weight too
+    (`PruneConnPolicy`, ``per = "weight"``).
 
     Type Args:
         GS: the global state type threaded through the network.

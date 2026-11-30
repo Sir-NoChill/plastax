@@ -534,16 +534,19 @@ def _refuse_unbuilt_sharing(
     """
     # Imported here: plastax.layers imports this module.
     from plastax.layers import BuildError
+    from plastax.layers._growth import proposes_weights
 
     waits = {
-        "grow": "how a shared weight is grown is not decided",
+        "grow": "a shared layer's growth rule grows weights, at every use",
     }
     for block, policies in zip(record.blocks, table.conns, strict=True):
         if block.weight_shape is None:
             continue
         for phase, why in waits.items():
             policy = getattr(policies, phase)
-            if policy is not None:
+            # A rule that grows whole weights is run; any other was refused
+            # before this, with what to write in its place.
+            if policy is not None and not proposes_weights(policy):
                 path = "/".join(block.path)
                 raise BuildError(
                     f"{cls.__name__} cannot be run yet. Block {path} shares "
@@ -570,8 +573,9 @@ def _check_pruning_per_weight(
 
     Raises:
         BuildError: if a policy's `per` is not `"use"` or `"weight"`, if a
-            block that does not share has a policy with `per = "weight"`, or if
-            the predicate of such a policy does not take `(c, cid, g)`.
+            block that does not share has a policy with `per = "weight"`, if
+            the predicate of such a policy does not take `(c, cid, g)`, or if
+            a block that shares and grows weights is pruned one use at a time.
     """
     # Imported here: plastax.layers imports this module.
     from plastax.layers import BuildError
@@ -582,6 +586,16 @@ def _check_pruning_per_weight(
             continue
         name = f"{type(policy).__name__} (the pruning of {'/'.join(block.path)})"
         per: object = getattr(policy, "per", "use")
+        grows = policies.grow
+        if per == "use" and block.weight_shape is not None and grows is not None:
+            raise BuildError(
+                f"{cls.__name__}: {'/'.join(block.path)} shares weights and grows "
+                f"them back ({type(grows).__name__}), and {name} removes one use "
+                f"at a time. Growing a weight brings back every use of it, so a "
+                f"layer is pruned and grown by the weight or by the use, not "
+                f'both: set `per = "weight"` on the pruning, with '
+                f"`predicate(self, c, cid, g)`"
+            )
         if per not in ("use", "weight"):
             raise BuildError(
                 f"{cls.__name__}: {name} has per = {per!r}. A pruning is per "

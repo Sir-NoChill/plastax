@@ -31,3 +31,26 @@ at 0.1. The test accuracy is computed outside plastax, with
   Flax or PyTorch, `Driver.scan`. On rows the cost grows with taps times positions times
   channel pairs; the sketch's 16-to-16 convolution on 28x28 would be 1.8 million
   connections.
+
+## Native convolutions, 2026-11-30 (plastax at `d258db5`)
+
+`--conv dense`: each convolution is hinted `px.Format.DENSE` and run as one
+`jax.lax.conv_general_dilated`, with its backward product and its update's totals taken
+as that function's transposes. It has no connection rows.
+
+| Convolutions | Channels | Device | Connections on rows | ms per step | First step, s | Test accuracy |
+|---|---|---|---|---|---|---|
+| native | 8, 16 | GTX 1660 SUPER | 0 | 0.55 | 0.66 | 0.9620 |
+| rows | 8, 16 | GTX 1660 SUPER | 55,568 | 3.03 | 0.76 | 0.9620 |
+| native | 16, 32 | GTX 1660 SUPER | 0 | 0.57 | 0.64 | 0.9657 |
+| native | 8, 16 | CPU | 0 | 13.48 | 0.31 | 0.9616 |
+| rows | 8, 16 | CPU | 55,568 | 16.58 | 0.36 | 0.9619 |
+
+- One run each, the GPU shared with a desktop; the machine ran nothing else of ours.
+- On the GPU the native convolutions are 5.5 times faster than the same network on rows,
+  and doubling the channels costs 4%. The accuracy is the same to four places.
+- On the CPU the gain is small. The dense format's step is known to be slow on the CPU
+  (card `dense-format`: 14 to 17 times plain JAX at a large batch, not explained), and
+  this does not look into it.
+- Not measured: the same network in Flax or PyTorch; larger images; same padding at the
+  sketch's size.

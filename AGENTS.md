@@ -84,7 +84,7 @@ These are design decisions already made. Violating one is a failed change
 
 | Module | Scope | Responsibility |
 |---|---|---|
-| `_types.py` | `types` | Index NewTypes (`UnitIdx`/`ConnIdx`), `UnitField`/`ConnField` SoA-column descriptors, built-in columns (`FROM_ID`/`TO_ID`/`DEAD`/`WEIGHT`/`ACTIVATION`/`LEVEL`), `Propagation`, `ShardSpec`. Dependency-graph **leaf** — no plastax imports, no JAX compute. |
+| `_types.py` | `types` | Index NewTypes (`UnitIdx`/`ConnIdx`), `UnitField`/`ConnField` SoA-column descriptors, built-in columns (`FROM_ID`/`TO_ID`/`DEAD`/`WEIGHT`/`ACTIVATION`/`LEVEL`), `Propagation`, `ShardSpec`, `Format`, `Hint`. Dependency-graph **leaf** — no plastax imports, no JAX compute. |
 | `monoid.py` | `monoid` | `Monoid[Acc]` + `MonoidTree`; named `sum/prod/max/min` lowered to `segment_*`, `combine_pairwise`, `collective` (all-reduce). Arena-agnostic pure algebra. |
 | `state.py` | `state` | Two-tier state: `NetworkStatic` (hashable jit cache key) + `NetworkState[GS]` (mutable SoA pytree). `make_empty_state`, `live_conn_count`, `grow_bucket`. |
 | `views.py` | `views` | `UnitView`/`ConnView` (read, indexed by `(UnitField, UnitIdx)` / `(ConnField, ConnIdx)`) and `UnitWrite`/`ConnWrite` (write records). Deliberately **not** pytree-registered. |
@@ -92,6 +92,7 @@ These are design decisions already made. Violating one is a failed change
 | `policies/` | `policies` | The policy `Protocol`s, each ending in `Policy` (`ForwardConnPolicy`, `ForwardUnitPolicy`, `BackwardConnPolicy`, `BackwardUnitPolicy`, `UpdateConnPolicy` (a `contribution` per use of a weight, a `combine`, one `step`), `UpdateUnitPolicy`, `PruneConnPolicy`, `PruneUnitPolicy`, `AddUnitPolicy`, `ScoreAddConnPolicy`, `ProposeAddConnPolicy`, `LossPolicy`, `ResetGlobalPolicy`, `BatchReductionPolicy`) + `predicate_add_conn`, and the phase pairs (`Forward`, `Backward`, `Update`, `Prune`, `Grow`). Reachable only as `px.policies.*`. |
 | `sweep.py` | `sweep` | Primitive gather → vmapped map → `segment_reduce` → masked apply, one bucket at a time; conn-update sweeps (`build_conn_update`: a `contribution` for every connection, `reduce_over_uses`, one `step` per weight). The low-level engine. |
 | `phases.py` | `phases` | `build_phases`: compiles declared traits into the ordered phase tuple (forward → loss → backward → update units → update connections → prune units → prune connections → add units → add connections → reset_global), eliding absent slots. `StepInputs`. |
+| `dense.py` | `dense` | The dense format: a block of connections with no rows, run as one tensor product (`product`, `product_transpose`, `totals`, `step`, `conn_columns`, `read`, `add_into`) over a `state.DenseBlock`: the forward and backward passes and the update, one sample or a batch. Its policies declare `linear_input` and `product_of`. A layer is put in it with `hint=px.Hint(format=px.Format.DENSE)`. |
 | `topo.py` | `topo` | Level assignment (`initial_levels`, `recompute_levels`), `resort` (rebucket after structural change), `capacity_policy`. |
 | `step.py` | `step` | `make_step`: cached assembly, input scatter, jit, donation, Scheme-A `shard_map` wrap. `StepResult`. |
 | `builder.py` | `builder` | Host-side eager construction: `NetworkBuilder` (`add_unit`/`add_conn`/`finalize`/`from_topology`/`from_edges`). `from_edges` is the vectorized whole-array path (no per-edge Python); `from_topology` and `finalize` route through its shared `_assemble` core. |
@@ -102,7 +103,7 @@ These are design decisions already made. Violating one is a failed change
 | `optim/` | `optim` | Optimizer *bundles*: `sgd`, `momentum`, `adam`, `adamw`, `rmsprop`. Each = `conn_fields` and `unit_fields` (`opt/…` columns) + `update()`, an `Update` pair whose `conn` half is a `step` over the shared `GradientContribution(grad, input)`. |
 | `inspect.py` | `inspect` | Reading state back out of a built network, host-side, numpy in and out: `connections` (`.src`/`.dst`/`.field`), `unit_field`, `unit_ids`, `sources`, `destinations`, `num_units`, `num_connections`. Takes a `Driver`, a `(static, state)` pair or a bare `NetworkState`. |
 
-**Public API stability boundary** = `src/plastax/__init__.py`'s `__all__` (41
+**Public API stability boundary** = `src/plastax/__init__.py`'s `__all__` (43
 names). Breaking any of them is a `type(scope)!:` change with a
 `BREAKING CHANGE:` footer and a changelog entry (`docs/changelog.md`).
 Names reachable only via submodule import (`plastax.topo.*`, `plastax.shard.*`,

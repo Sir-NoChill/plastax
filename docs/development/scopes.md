@@ -11,6 +11,7 @@ Module scopes (src/plastax/):
 - `types` — _types.py (UnitField, ConnField, index NewTypes, Propagation, builtins)
 - `monoid` — monoid.py (combine contract, segment reductions)
 - `state` — state.py (NetworkStatic/NetworkState, arenas, grow_bucket)
+- `dense` — dense.py (the dense format: a block of connections run as one tensor product)
 - `views` — views.py (Unit/ConnView, write records)
 - `network` — network.py (Network base, class-definition validation)
 - `policies` — policies/ (policy Protocols, shipped policies, phase pairs)

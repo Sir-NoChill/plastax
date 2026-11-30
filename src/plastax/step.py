@@ -668,6 +668,9 @@ def _cached_make_step(
         # phase tuple is still fixed before any equation is emitted.
         if fuse_prune == "off":
             plan = PruneFusionPlan(False, "disabled (fuse_prune='off')")
+        elif static.dense:
+            # The fused forward is a pass of its own and sends no dense block.
+            plan = PruneFusionPlan(False, "the network has a dense layer")
         elif static.num_shared:
             # The fused predicate reads a bucket's columns as they are, which
             # do not hold a shared weight; the prune phase reads through.

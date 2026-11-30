@@ -41,6 +41,20 @@ class GradientContribution(UpdateConnPolicy[Float[Array, ""], object]):
     grad: UnitField[np.float32]
     input: UnitField[np.float32]
 
+    @property
+    def product_of(self) -> tuple[UnitField[np.float32], UnitField[np.float32]]:
+        """The two unit fields `contribution` is the product of.
+
+        Declares that `contribution` is exactly `u[grad, dst] * u[input, src]`
+        (see `UpdateConnPolicy`), so a layer run as a tensor product can take
+        its totals as one.
+
+        Returns:
+            The field read at the destination, then the field read at the
+            source.
+        """
+        return (self.grad, self.input)
+
     def contribution(
         self,
         u: UnitView,

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import jax
 import numpy as np
 
+from plastax._types import Format
 from plastax.layers._module import BuildError, _show
 from plastax.layers._record import Record
 from plastax.layers._resolve import PolicyTable, _same, resolve
@@ -90,6 +91,36 @@ class Send:
 
 
 @dataclass(frozen=True)
+class DenseSend:
+    """One dense block's product, added into one accumulator of a pass.
+
+    Attributes:
+        block: The block, an index into `NetworkStatic.dense`.
+        field: The unit field the product reads at the block's sources: the
+            `linear_input` its connection policy declares.
+        into: Which accumulator of the pass it is added into, an index into
+            `Pass.combines`.
+    """
+
+    block: int
+    field: Any
+    into: int
+
+
+@dataclass(frozen=True)
+class DenseUpdate:
+    """One dense block's update.
+
+    Attributes:
+        block: The block, an index into `NetworkStatic.dense`.
+        policy: Its `UpdateConnPolicy`, which declares `product_of`.
+    """
+
+    block: int
+    policy: Any
+
+
+@dataclass(frozen=True)
 class Pass:
     """The forward or the backward pass of a network, policy by policy.
 
@@ -104,11 +135,15 @@ class Pass:
             into and the runs of slots that send. A connection policy sent to
             units of two groups is listed once for each.
         units: Each unit policy with its units, and the accumulator it reads.
+        dense: The blocks that are run as tensor products
+            (`NetworkStatic.dense`) and send in this pass. Such a block has no
+            slots, so it is in no run of `sends`.
     """
 
     combines: tuple[Any, ...]
     sends: tuple[Send, ...]
     units: tuple[tuple[UnitScope, int], ...]
+    dense: tuple[DenseSend, ...] = ()
 
     @property
     def whole(self) -> bool:
@@ -118,6 +153,7 @@ class Pass:
             and self.units[0][0].spans is None
             and len(self.sends) == 1
             and self.sends[0].spans is None
+            and not self.dense
         )
 
     def reducer(self, into: int) -> Any:
@@ -147,6 +183,9 @@ class Scopes:
         update_conn: The connection updates.
         prune_unit: The unit prunings.
         prune_conn: The connection prunings.
+        update_dense: The update of each block that is run as a tensor product
+            (`NetworkStatic.dense`) and has one. Such a block has no slots, so
+            it is in no run of `update_conn`.
     """
 
     forward: Pass
@@ -155,6 +194,7 @@ class Scopes:
     update_conn: tuple[ConnScope, ...]
     prune_unit: tuple[UnitScope, ...]
     prune_conn: tuple[ConnScope, ...]
+    update_dense: tuple[DenseUpdate, ...] = ()
 
     @property
     def whole(self) -> bool:
@@ -386,6 +426,8 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
     outside = [(edges[k], edges[k + 1]) for k in range(0, len(edges), 2)]
     num_buckets = len(static.level_capacities)
 
+    is_dense = [block.hint.format is Format.DENSE for block in record.blocks]
+
     def unit_cells(phase: ScopedPhase) -> tuple[object, list[object]]:
         return (
             getattr(table.network_units, phase),
@@ -440,6 +482,9 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
         )
         network_conn, conn_blocks = conn_cells(name)
         end = _RECEIVING_END[name]
+        # A block run as a tensor product has no slots, so marking it in the
+        # runs below adds nothing; it sends through `Pass.dense` instead.
+        dense: list[DenseSend] = []
         sends: list[Send] = []
         for policy in _distinct([network_conn, *conn_blocks]):
             mine = network_conn is not None and _same(network_conn, policy)
@@ -460,13 +505,20 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
                         f"that is not run yet"
                     )
                 into_of.append(int(reached[0]) if reached.size else -1)
+            dense += [
+                DenseSend(
+                    sum(is_dense[:k]), getattr(policy, "linear_input", None), into
+                )
+                for k, into in enumerate(into_of)
+                if is_dense[k] and into >= 0
+            ]
             for into in sorted({k for k in into_of if k >= 0}):
                 marked = [k == into for k in into_of]
                 everything = mine and all(marked)
                 sends.append(
                     Send(policy, into, None if everything else runs_of(marked))
                 )
-        return Pass(tuple(combines), tuple(sends), reducers)
+        return Pass(tuple(combines), tuple(sends), reducers, tuple(dense))
 
     def each_unit(phase: ScopedPhase) -> tuple[UnitScope, ...]:
         network, blocks = unit_cells(phase)
@@ -491,4 +543,9 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
         update_conn=each_conn("update"),
         prune_unit=each_unit("prune"),
         prune_conn=each_conn("prune"),
+        update_dense=tuple(
+            DenseUpdate(sum(is_dense[:k]), cell)
+            for k, cell in enumerate(conn_cells("update")[1])
+            if is_dense[k] and cell is not None
+        ),
     )

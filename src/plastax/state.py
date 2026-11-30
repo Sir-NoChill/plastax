@@ -96,6 +96,56 @@ class Layout:
     spare: tuple[tuple[int, int], ...]
 
 
+@dataclasses.dataclass(frozen=True)
+class UnitRun:
+    """Consecutive unit ids, in row-major order over a shape.
+
+    Attributes:
+        start: The first unit id.
+        shape: The shape the ids are arranged in: `start + arange(size)`,
+            reshaped.
+    """
+
+    start: int
+    shape: tuple[int, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class DenseBlock:
+    """One block of connections run as a tensor operation, not stored as rows.
+
+    The block is two sets of units and an array of weights that broadcast to
+    one shape, as the two handles and the weights of the `CreateConnections`
+    call did. Entry `k` of that shape is the connection from the source at `k`
+    to the destination at `k`, using the weight at `k`; an operand that lacks
+    an axis, or is 1 along it, is the same all along it. Static: known when
+    the step is compiled.
+
+    Attributes:
+        path: The path of the layer that made the block.
+        shape: The shape the two ends and the weights broadcast to.
+        src: The source units: a run, or their ids in row-major order of
+            `src_shape` for units that are not consecutive.
+        src_shape: The shape of the source handle.
+        dst: The destination units, likewise.
+        dst_shape: The shape of the destination handle.
+        weight_shape: The shape of the block's weights, and of every array in
+            its entry of `NetworkState.dense`. `shape` for a block in which
+            every connection has its own weight.
+        level: The level every source unit is on: the block sends when the
+            connections whose sources are on that level do.
+    """
+
+    path: tuple[str, ...]
+    shape: tuple[int, ...]
+    src: UnitRun | tuple[int, ...]
+    src_shape: tuple[int, ...]
+    dst: UnitRun | tuple[int, ...]
+    dst_shape: tuple[int, ...]
+    weight_shape: tuple[int, ...]
+    level: int
+
+
 @jax.tree_util.register_dataclass
 @dataclasses.dataclass(frozen=True)
 class NetworkStatic:
@@ -141,6 +191,9 @@ class NetworkStatic:
         num_shared: how many weights are shared between connections: the
             length of every column of `NetworkState.shared`. 0 for a network in
             which every connection has its own weight.
+        dense: the blocks of connections that are run as tensor operations and
+            have no rows, in the order of the build record. Each has an entry
+            in `NetworkState.dense`. Empty for a network with none.
     """
 
     num_units: int = dataclasses.field(metadata=dict(static=True))
@@ -174,6 +227,9 @@ class NetworkStatic:
     )
     layout: Layout | None = dataclasses.field(default=None, metadata=dict(static=True))
     num_shared: int = dataclasses.field(default=0, metadata=dict(static=True))
+    dense: tuple[DenseBlock, ...] = dataclasses.field(
+        default=(), metadata=dict(static=True)
+    )
 
 
 Columns = dict[str, Array]  # keyed by the field's name; one array per SOA tag
@@ -219,6 +275,9 @@ class NetworkState[GS]:
             `static.num_shared` weights. A connection that uses one names it in
             its `weight_index` column. Empty for a network in which every
             connection has its own weight, which then has no such column.
+        dense: for each block of `static.dense`, in order, its arrays by field
+            name, each of the block's `weight_shape`: its weights under
+            `"weight"`. Empty for a network with no such block.
     """
 
     units: Columns
@@ -240,6 +299,7 @@ class NetworkState[GS]:
         default_factory=lambda: jnp.int32(0)
     )
     shared: Columns = dataclasses.field(default_factory=dict)
+    dense: tuple[Columns, ...] = ()
 
 
 def _filled_columns(specs: tuple[_Field[Any], ...], capacity: int) -> Columns:

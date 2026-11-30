@@ -121,6 +121,14 @@ class UpdateConnPolicy[Total, GS](Protocol):
     `combine` may be any monoid, or a tree of them matching what `contribution`
     returns; `sum_` is the default and is what a gradient rule wants.
 
+    A policy may declare, structurally (read with getattr, not part of this
+    Protocol), `product_of`: two unit fields `(at_dst, at_src)` such that
+    `contribution` is exactly `u[at_dst, dst] * u[at_src, src]`, with `combine`
+    left as `sum_`. The totals of a layer are then a tensor product, which a
+    layer hinted `plastax.Format.DENSE` requires, and the engine computes them
+    without calling `contribution`. The declaration is trusted, so it must be
+    true.
+
     `step` reads no units. A weight shared by many connections has many
     destinations, so whatever a rule needs from a unit is returned by
     `contribution` and reaches `step` in the total, or is kept as a field of

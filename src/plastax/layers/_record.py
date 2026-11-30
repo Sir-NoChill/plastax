@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from plastax._types import Capacity
+from plastax._types import Capacity, Hint
 from plastax.init import Initializer
 from plastax.layers._module import BuildError, Module, setup_tree
 from plastax.layers._policies import ConnPolicies, UnitPolicies
@@ -73,6 +73,11 @@ class ConnBlock:
             `k` uses the weight at `np.unravel_index(k, shape)` with every axis
             that `weight_shape` lacks or has as 1 taken at 0. `weight_of` gives
             it. Nothing is stored per connection.
+        hint: The hint the layer was given, as given; `Hint()` for none.
+        src_ids: The source handle's unit ids, in the handle's own shape, before
+            it was broadcast against the destination's. None for a block that
+            was not written by `CreateConnections`.
+        dst_ids: The same for the destination handle.
     """
 
     path: tuple[str, ...]
@@ -83,6 +88,9 @@ class ConnBlock:
     policies: ConnPolicies = ConnPolicies()
     capacity: int | Capacity = Capacity.INITIAL
     weight_shape: tuple[int, ...] | None = None
+    hint: Hint = Hint()
+    src_ids: np.ndarray | None = None
+    dst_ids: np.ndarray | None = None
 
     def weight_of(self, k: np.ndarray) -> np.ndarray:
         """Give the weight each of some of the block's connections uses.

@@ -21,25 +21,31 @@ import numpy as np
 from jaxtyping import PRNGKeyArray
 
 from plastax import init as px_init
-from plastax import topo
+from plastax import monoid, topo
 from plastax._types import (
     ACTIVATION,
     DEAD,
     FROM_ID,
+    LEVEL,
     NOT_SHARED,
     TO_ID,
+    WEIGHT,
     WEIGHT_INDEX,
     Capacity,
     ConnIdx,
+    Format,
     Propagation,
+    UnitField,
     UnitIdx,
 )
 from plastax.builder import BlockSpan, NetworkBuilder
 from plastax.init import Fans
 from plastax.layers._module import BuildError, _show
 from plastax.layers._record import ConnBlock, Record
+from plastax.layers._resolve import resolve
+from plastax.layers._scope import _receiving_groups
 from plastax.network import Network
-from plastax.state import NetworkState, NetworkStatic
+from plastax.state import DenseBlock, NetworkState, NetworkStatic, UnitRun
 from plastax.views import ConnView, UnitView
 
 
@@ -146,6 +152,24 @@ def _check_sharing[GS](
         )
 
 
+def _one_row(static: NetworkStatic) -> dict[str, Any]:
+    """One connection's worth of every connection column, to trace a policy with.
+
+    Not a bucket of the state: a bucket may have no slots (one that is provably
+    empty), and tracing a policy at row 0 needs a row.
+
+    Args:
+        static: The static configuration, for the connection fields.
+
+    Returns:
+        A column of length 1 for each field, at the field's default.
+    """
+    return {
+        field.name: jnp.full((1,), np.asarray(field.default), dtype=field.dtype)
+        for field in static.conn_fields
+    }
+
+
 def _with_weight_fields[GS](
     record: Record,
     net: type[Network[GS]],
@@ -171,7 +195,7 @@ def _with_weight_fields[GS](
     # Imported here: the resolver imports the record, as this module does.
     from plastax.layers._resolve import resolve
 
-    views = (state.units, state.conns[0], state.shared, state.globals_)
+    views = (state.units, _one_row(static), state.shared, state.globals_)
     written: set[str] = set()
     table = resolve(net, record)
     for block, policies in zip(record.blocks, table.conns, strict=True):
@@ -347,6 +371,271 @@ def _spans[GS](
     ]
 
 
+def _is_dense(block: ConnBlock) -> bool:
+    return block.hint.format is Format.DENSE
+
+
+def _check_dense(record: Record, net: type[Network[Any]]) -> None:
+    """Refuse, by name, a layer hinted `Format.DENSE` that cannot be run so.
+
+    A dense layer is run as one product, which is what its forward policy must
+    declare itself to be. The rest of what is refused is not built yet
+    (`plans/20261126T193513Z-dense-format.md` at the workspace root): the
+    update, masking, and a dense layer in a network whose units or levels
+    change.
+
+    Args:
+        record: The record.
+        net: The network class.
+
+    Raises:
+        BuildError: If a layer is hinted `Format.DENSE` and cannot be honoured.
+    """
+    dense = [(k, block) for k, block in enumerate(record.blocks) if _is_dense(block)]
+    if not dense:
+        return
+    name = net.__name__
+    resolved = net.resolved()
+
+    def refuse(block: ConnBlock, why: str, instead: str) -> BuildError:
+        return BuildError(
+            f"{name} cannot be built. {_show(block.path)} is hinted "
+            f"px.Format.DENSE, and {why}. {instead}"
+        )
+
+    rows = "Leave the hint out, and the layer is stored as connection rows"
+    first = dense[0][1]
+    if net.propagation is Propagation.PIPELINE:
+        raise refuse(
+            first, "a dense layer under pipeline propagation is not built yet", rows
+        )
+    if net.sharding is not None:
+        raise refuse(first, "a dense layer is not run sharded", rows)
+    for policy, what in (
+        (resolved.grow_conn, "grows connections between any two units"),
+        (resolved.grow_unit, "adds units"),
+    ):
+        if policy is not None:
+            raise refuse(
+                first,
+                f"{name} {what} ({type(policy).__name__}). A dense layer is "
+                f"only run in a network whose units and levels do not change",
+                rows,
+            )
+
+    table = resolve(net, record)
+    _, combines, _, of_unit = _receiving_groups(table, record, "forward")
+    _, back_combines, _, back_of_unit = _receiving_groups(table, record, "backward")
+    pruned = np.full(record.num_units, table.network_units.prune is not None)
+    for units, cells in zip(record.unit_blocks, table.units, strict=True):
+        size = int(np.prod(units.shape, dtype=np.int64))
+        pruned[units.start : units.start + size] = cells.prune is not None
+
+    for k, block in dense:
+        policies = table.conns[k]
+        if block.src_ids is None or block.dst_ids is None:
+            raise refuse(block, "its record does not keep its two handles", rows)
+        if not isinstance(block.capacity, Capacity):
+            raise refuse(
+                block,
+                f"it is given capacity={block.capacity}. A dense layer has no "
+                f"connection slots",
+                "Leave the capacity out",
+            )
+        waits = (
+            ("prune", "pruning in a dense layer (by masking) is not built yet"),
+            ("grow", "growth in a dense layer (by masking) is not built yet"),
+        )
+        for phase, why in waits:
+            policy = getattr(policies, phase)
+            if policy is not None:
+                raise refuse(
+                    block,
+                    f"it has the {phase} policy {type(policy).__name__}; {why}",
+                    f"Give the layer `{phase}=None`, or leave the hint out",
+                )
+        if pruned[block.src].any() or pruned[block.dst].any():
+            raise refuse(
+                block,
+                "units it connects have a pruning policy. A dense layer is only "
+                "run between units that do not change",
+                "Give those units `prune=None`, or leave the hint out",
+            )
+        update = policies.update
+        if update is not None:
+            declared = getattr(update, "product_of", None)
+            if not (
+                isinstance(declared, tuple)
+                and len(declared) == 2
+                and all(isinstance(field, UnitField) for field in declared)
+            ):
+                raise refuse(
+                    block,
+                    f"its update policy {type(update).__name__} does not declare "
+                    f"`product_of`. The totals of a dense layer are one product of "
+                    f"two unit fields, so the policy has to say that its "
+                    f"`contribution` is exactly `u[at_dst, dst] * u[at_src, src]`: "
+                    f"`product_of = (at_dst, at_src)`",
+                    "Declare it if that is what `contribution` computes; "
+                    "otherwise give the layer `update=None`, or leave the hint out",
+                )
+            if getattr(update, "combine", None) is not monoid.sum_:
+                raise refuse(
+                    block,
+                    f"its update policy {type(update).__name__} does not combine "
+                    f"its contributions with `px.monoid.sum_`. The totals of a "
+                    f"dense layer are one product, which is a sum over each "
+                    f"weight's uses",
+                    rows,
+                )
+        passes = (
+            ("forward", policies.forward, block.dst, combines, of_unit, "source"),
+            (
+                "backward",
+                policies.backward,
+                block.src,
+                back_combines,
+                back_of_unit,
+                "destination",
+            ),
+        )
+        for phase, policy, receiving, reducers, group_of, other in passes:
+            if policy is None:
+                continue  # It sends nothing in this pass.
+            if not isinstance(getattr(policy, "linear_input", None), UnitField):
+                raise refuse(
+                    block,
+                    f"its {phase} policy {type(policy).__name__} does not declare "
+                    f"`linear_input`. A dense layer is run as one product of its "
+                    f"weights and a unit field, so the policy has to say that its "
+                    f"`map` is exactly the weight times that field of the {other}: "
+                    f"`linear_input = px.ACTIVATION`, or the field it reads",
+                    "Declare it if that is what `map` computes; otherwise leave "
+                    "the hint out",
+                )
+            reached = np.unique(group_of[receiving])
+            for group in reached[reached >= 0]:
+                if reducers[int(group)] is not monoid.sum_:
+                    raise refuse(
+                        block,
+                        f"the units it sends to in the {phase} pass do not combine "
+                        f"what they receive with `px.monoid.sum_`. A dense layer is "
+                        f"run as one product, which is a sum over each unit's "
+                        f"connections",
+                        rows,
+                    )
+
+
+def _with_step_fields[GS](
+    net: type[Network[GS]],
+    static: NetworkStatic,
+    state: NetworkState[GS],
+    block: DenseBlock,
+    arrays: dict[str, Any],
+    update: Any,
+) -> dict[str, Any]:
+    """Give a dense block an array for every field its update's `step` writes.
+
+    A dense block owns its weights and whatever its update keeps for them: an
+    optimizer's moments are arrays of the weights' shape beside them. `step` is
+    traced with abstract values to find what it writes; nothing is computed.
+
+    Args:
+        net: The network class, for a message.
+        static: The static configuration, for the connection fields.
+        state: The state, for abstract values to trace with.
+        block: The block.
+        arrays: The block's arrays so far: its weights.
+        update: The block's update policy, or None.
+
+    Returns:
+        The arrays, with each such field at its default.
+
+    Raises:
+        BuildError: If `step` writes a connection's ends or its liveness.
+    """
+    if update is None:
+        return arrays
+
+    def probe(units: Any, conns: Any, g: Any) -> Any:
+        c = ConnView(conns)
+        i = jnp.int32(0)
+        total = update.contribution(
+            UnitView(units), UnitIdx(i), UnitIdx(i), c, ConnIdx(i), g
+        )
+        return dict(update.step(c, ConnIdx(i), g, total).fields)
+
+    written = set(jax.eval_shape(probe, state.units, _one_row(static), state.globals_))
+    ends = written & {FROM_ID.name, TO_ID.name, DEAD.name}
+    if ends:
+        raise BuildError(
+            f"{net.__name__} cannot be built. {_show(block.path)} is hinted "
+            f"px.Format.DENSE, and the `step` of its update policy "
+            f"{type(update).__name__} writes {', '.join(sorted(ends))}. A dense "
+            f"layer's connections do not change until masking is built. Leave "
+            f"the hint out, and the layer is stored as connection rows"
+        )
+    held = dict(arrays)
+    for field in static.conn_fields:
+        if field.name in written and field.name not in held:
+            held[field.name] = jnp.full(
+                block.weight_shape, np.asarray(field.default), dtype=field.dtype
+            )
+    return held
+
+
+def _end(ids: np.ndarray) -> UnitRun | tuple[int, ...]:
+    """One end of a dense block: a run where its units are consecutive."""
+    flat = ids.reshape(-1).astype(np.int64)
+    if flat.size and (flat == flat[0] + np.arange(flat.size)).all():
+        return UnitRun(int(flat[0]), tuple(ids.shape))
+    # TODO(dense-format): these ids are in `NetworkStatic`, so in the key the
+    # compiled step is cached under. Find out whether a large irregular handle
+    # can make hashing that key slow, or fail (card `dense-format`).
+    return tuple(int(i) for i in flat)
+
+
+def _dense_block(
+    block: ConnBlock, levels: np.ndarray, net: type[Network[Any]]
+) -> DenseBlock:
+    """Describe a block hinted `Format.DENSE` for the step.
+
+    Args:
+        block: The block; `_check_dense` has passed it.
+        levels: The level of every unit.
+        net: The network class, for a message.
+
+    Returns:
+        The block as the step runs it.
+
+    Raises:
+        BuildError: If the block's sources are on more than one level.
+    """
+    assert block.src_ids is not None and block.dst_ids is not None
+    on = np.unique(levels[block.src])
+    if on.size > 1:
+        raise BuildError(
+            f"{net.__name__} cannot be built. {_show(block.path)} is hinted "
+            f"px.Format.DENSE, and its sources are on {on.size} levels "
+            f"({', '.join(str(int(level)) for level in on)}). A dense layer is "
+            f"one product at one point of the pass, so its sources are on one "
+            f"level. Leave the hint out, or give each level's sources a layer "
+            f"of its own"
+        )
+    return DenseBlock(
+        path=block.path,
+        shape=tuple(block.shape),
+        src=_end(block.src_ids),
+        src_shape=tuple(block.src_ids.shape),
+        dst=_end(block.dst_ids),
+        dst_shape=tuple(block.dst_ids.shape),
+        weight_shape=tuple(
+            block.shape if block.weight_shape is None else block.weight_shape
+        ),
+        level=int(on[0]) if on.size else 0,
+    )
+
+
 def materialize[GS](
     record: Record,
     net: type[Network[GS]],
@@ -411,8 +700,11 @@ def materialize[GS](
             called or does not return weights of its block's shape, or if a layer
             is given a number as its capacity and it cannot be honoured: the
             network grows connections of its own, the layer has no connections, or
+            its sources are on several levels. Also if a layer is hinted
+            `plastax.Format.DENSE` and cannot be run so (see `_check_dense`), or
             its sources are on several levels.
     """
+    _check_dense(record, net)
     if record.blocks:
         src = np.concatenate([block.src for block in record.blocks])
         dst = np.concatenate([block.dst for block in record.blocks])
@@ -420,6 +712,14 @@ def materialize[GS](
         src = dst = np.zeros(0, np.int32)
     _check(record, src, dst, check_cycle)
     spans = _spans(record, net, src, dst)
+    # A block hinted DENSE is given to the builder with no connections: it has
+    # no rows, and keeps its place among the blocks of the layout.
+    dense = [_is_dense(block) for block in record.blocks]
+    if spans is not None:
+        spans = [
+            BlockSpan(0) if is_dense else span
+            for span, is_dense in zip(spans, dense, strict=True)
+        ]
 
     activation = np.full(record.num_units, ACTIVATION.default, ACTIVATION.dtype)
     for units in record.unit_blocks:
@@ -431,12 +731,19 @@ def materialize[GS](
     in_degree = np.bincount(dst[counted], minlength=record.num_units)
     out_degree = np.bincount(src, minlength=record.num_units)
     drawn = [_weights(block, key, in_degree, out_degree) for block in record.blocks]
-    sharing = [block.weight_shape is not None for block in record.blocks]
+    sharing = [
+        block.weight_shape is not None and not is_dense
+        for block, is_dense in zip(record.blocks, dense, strict=True)
+    ]
     # A connection that uses a shared weight keeps no value of its own; its
     # weight is in the store, block after block, and it names its place there.
     own = [
-        np.zeros(block.src.size, np.float32) if shares else values
-        for block, values, shares in zip(record.blocks, drawn, sharing, strict=True)
+        np.zeros(0 if is_dense else block.src.size, np.float32)
+        if shares or is_dense
+        else values
+        for block, values, shares, is_dense in zip(
+            record.blocks, drawn, sharing, dense, strict=True
+        )
     ]
     weights = np.concatenate([np.zeros(0, np.float32), *own])
     shared_weights: np.ndarray | None = None
@@ -447,21 +754,26 @@ def materialize[GS](
         starts = np.cumsum([0, *(values.size for values in held)])
         places = iter(starts)
         index = [
-            np.full(block.src.size, NOT_SHARED, np.int32)
+            np.zeros(0, np.int32)
+            if is_dense
+            else np.full(block.src.size, NOT_SHARED, np.int32)
             if block.weight_index is None
             else block.weight_index + np.int32(next(places))
-            for block in record.blocks
+            for block, is_dense in zip(record.blocks, dense, strict=True)
         ]
         shared_weights = np.concatenate(held)
         columns[WEIGHT_INDEX.name] = np.concatenate(index).astype(np.int32)
 
     inputs = [ids.reshape(-1) for ids in record.inputs.values()]
     outputs = [ids.reshape(-1) for ids in record.outputs]
+    empty = np.zeros(0, np.int32)
+    stored = [block for block in record.blocks if not _is_dense(block)]
+    unstored = [block for block in record.blocks if _is_dense(block)]
     static, state = NetworkBuilder.from_edges(
         net,
         record.num_units,
-        src,
-        dst,
+        np.concatenate([empty, *(block.src for block in stored)]),
+        np.concatenate([empty, *(block.dst for block in stored)]),
         weights=weights,
         input_ids=tuple(int(i) for ids in inputs for i in ids),
         output_ids=tuple(int(i) for ids in outputs for i in ids),
@@ -472,7 +784,48 @@ def materialize[GS](
         capacity_headroom=capacity_headroom,
         capacity_align=capacity_align,
         blocks=spans,
+        order_edges=(
+            np.concatenate([empty, *(block.src for block in unstored)]),
+            np.concatenate([empty, *(block.dst for block in unstored)]),
+        ),
     )
+    if unstored:
+        levels = np.asarray(state.units[LEVEL.name])
+        static = dataclasses.replace(
+            static,
+            dense=tuple(_dense_block(block, levels, net) for block in unstored),
+        )
+        updates = [
+            policies.update
+            for block, policies in zip(
+                record.blocks, resolve(net, record).conns, strict=True
+            )
+            if _is_dense(block)
+        ]
+        state = dataclasses.replace(
+            state,
+            dense=tuple(
+                {
+                    WEIGHT.name: jnp.asarray(
+                        values.reshape(described.weight_shape), WEIGHT.dtype
+                    )
+                }
+                for described, values in zip(
+                    static.dense,
+                    (v for v, d in zip(drawn, dense, strict=True) if d),
+                    strict=True,
+                )
+            ),
+        )
+        state = dataclasses.replace(
+            state,
+            dense=tuple(
+                _with_step_fields(net, static, state, described, arrays, update)
+                for described, arrays, update in zip(
+                    static.dense, state.dense, updates, strict=True
+                )
+            ),
+        )
     shapes = [ids.shape for ids in record.inputs.values()]
     returned = [ids.shape for ids in record.outputs]
     layout = static.layout

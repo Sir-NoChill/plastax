@@ -120,6 +120,11 @@ def connections(
                 f"the Driver that {net.__name__}.init returns or the (static, state) "
                 f"pair that {net.__name__}.build returns"
             )
+        # FIXME(dense-format): a layer hinted px.Format.DENSE has no rows, so it
+        # reads here as a layer with no connections. Its sources, destinations
+        # and weights are in `static.dense` and `state.dense`; read them through
+        # the same code as `ConnView` once that reads a dense layer (card
+        # `inspect-module`).
         if static.layout is None:
             raise BuildError(
                 f"{net.__name__} grows connections between any units, so the "

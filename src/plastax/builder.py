@@ -217,6 +217,7 @@ class NetworkBuilder[GS]:
         sharding: ShardSpec | None = None,
         blocks: Sequence[BlockSpan] | None = None,
         shared_weights: np.ndarray | None = None,
+        order_edges: tuple[np.ndarray, np.ndarray] | None = None,
     ) -> tuple[NetworkStatic, NetworkState[GS]]:
         """Build arenas from whole edge-column arrays, no per-edge Python.
 
@@ -288,6 +289,11 @@ class NetworkBuilder[GS]:
                 connections get a `weight_index` column, given in
                 ``extra_conn_columns`` as the weight each edge uses or
                 `NOT_SHARED`, and the state gets its store.
+            order_edges: Sources and destinations of further edges that order
+                the units and are not stored: they count for the levels and
+                for the cycle check, and no bucket holds them. The edges of a
+                block that is run as a tensor operation
+                (`NetworkStatic.dense`). None for no such edges.
 
         Returns:
             The finalized (NetworkStatic, NetworkState) pair.
@@ -375,6 +381,7 @@ class NetworkBuilder[GS]:
             capacity_align=capacity_align,
             sharding=sharding,
             blocks=blocks,
+            order_edges=order_edges,
         )
         if shared_weights is None:
             return static, state
@@ -512,6 +519,7 @@ class NetworkBuilder[GS]:
         capacity_align: int | None = None,
         sharding: ShardSpec | None = None,
         blocks: Sequence[BlockSpan] | None = None,
+        order_edges: tuple[np.ndarray, np.ndarray] | None = None,
     ) -> tuple[NetworkStatic, NetworkState[GS]]:
         """Bucket, sort, and pad whole edge columns into frozen arenas.
 
@@ -547,6 +555,8 @@ class NetworkBuilder[GS]:
                 ``net.sharding``).
             blocks: The blocks the edges are made of (see `from_edges`), or
                 None for one sort over each whole bucket and no layout.
+            order_edges: Further edges that order the units and are not
+                stored (see `from_edges`), or None.
 
         Returns:
             The (NetworkStatic, NetworkState) pair for the built network.
@@ -581,11 +591,17 @@ class NetworkBuilder[GS]:
                     f"finalize: an edge endpoint is out of range [0, {num_units})"
                 )
 
-        edges = (
-            np.stack([src_arr, dst_arr], axis=1)
-            if src_arr.size
-            else np.zeros((0, 2), np.int32)
-        )
+        ordering = [np.stack([src_arr, dst_arr], axis=1)] if src_arr.size else []
+        if order_edges is not None and order_edges[0].size:
+            more = np.stack(
+                [np.asarray(end, dtype=np.int32) for end in order_edges], axis=1
+            )
+            if int(more.min()) < 0 or int(more.max()) >= num_units:
+                raise ValueError(
+                    f"finalize: an edge endpoint is out of range [0, {num_units})"
+                )
+            ordering.append(more)
+        edges = np.concatenate([np.zeros((0, 2), np.int32), *ordering])
         # Pipeline propagation admits recurrent (cyclic) structure -- an
         # echo state network's reservoir is the canonical case -- since
         # every conn lands in the single flat bucket and each step is one
@@ -723,6 +739,16 @@ class NetworkBuilder[GS]:
             capacity = topo.capacity_policy(
                 used, headroom=capacity_headroom, align=capacity_align
             )
+            if blocks is not None and used == 0:
+                # Provably empty, now and after any step: with blocks, a
+                # connection is only ever in a block's run (a network that
+                # grows connections between any two units is built without
+                # them), and no block has a run in this bucket. It is given no
+                # slots, so every phase sees that from the bucket's shape and
+                # traces nothing for it. It happens when the connections out
+                # of a level are all run as tensor products
+                # (`NetworkStatic.dense`).
+                capacity = 0
             spare.append((used, capacity))
 
             # Materialise only this process's addressable band when sharded, so

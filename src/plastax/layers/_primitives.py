@@ -15,7 +15,7 @@ from typing import Any
 
 import numpy as np
 
-from plastax._types import Capacity
+from plastax._types import Capacity, Format, Hint
 from plastax.init import Initializer
 from plastax.layers._module import BuildError, Module, _show
 from plastax.layers._policies import Given, conn_policies, unit_policies
@@ -65,6 +65,35 @@ def check_capacity(layer: str, capacity: object) -> int | Capacity:
             f"cannot be negative; got {int(capacity)}"
         )
     return int(capacity)
+
+
+def check_hint(layer: str, hint: object) -> Hint:
+    """Check a `hint=` keyword where it is written.
+
+    Args:
+        layer: The layer's class name, for the message.
+        hint: What the layer was given.
+
+    Returns:
+        The hint; `plastax.Hint()` for a layer given none.
+
+    Raises:
+        BuildError: If it is neither None nor a `plastax.Hint` whose format is a
+            `plastax.Format`.
+    """
+    if hint is None:
+        return Hint()
+    if not isinstance(hint, Hint):
+        raise BuildError(
+            f"{layer}(hint=...) takes a px.Hint, such as "
+            f"px.Hint(format=px.Format.DENSE); got {hint!r}"
+        )
+    if not isinstance(hint.format, Format):
+        raise BuildError(
+            f"{layer}(hint=px.Hint(format=...)) takes a px.Format, such as "
+            f"px.Format.DENSE; got {hint.format!r}"
+        )
+    return hint
 
 
 class CreateUnits(Module):
@@ -203,6 +232,8 @@ class CreateConnections(Module):
         capacity: How many connection slots the block is given: a number, or
             `plastax.Capacity.INITIAL` (the default) for exactly as many as it
             has connections. A number above that leaves room for growth.
+        hint: What is predicted to run the block best (a `plastax.Hint`), or
+            None for the engine's choice.
         forward: The policy that maps each connection to a value for its
             destination (a `ForwardConnPolicy`). Like each of the four below: None
             for no policy, and not given to take the network's.
@@ -215,7 +246,7 @@ class CreateConnections(Module):
     Raises:
         TypeError: If a policy keyword is not a connection policy of its phase.
         BuildError: If `capacity` is neither a `plastax.Capacity` nor a
-            non-negative integer.
+            non-negative integer, or `hint` is not a `plastax.Hint`.
     """
 
     def __init__(
@@ -223,6 +254,7 @@ class CreateConnections(Module):
         *,
         init: Initializer | None = None,
         capacity: int | Capacity = Capacity.INITIAL,
+        hint: Hint | None = None,
         forward: Given[ForwardConnPolicy[Any, Any]] = INHERIT,
         backward: Given[BackwardConnPolicy[Any, Any]] = INHERIT,
         update: Given[UpdateConnPolicy[Any, Any]] = INHERIT,
@@ -231,6 +263,7 @@ class CreateConnections(Module):
     ) -> None:
         self.init = init
         self.capacity = check_capacity(type(self).__name__, capacity)
+        self.hint = check_hint(type(self).__name__, hint)
         self.policies = conn_policies(
             type(self).__name__,
             forward=forward,
@@ -314,6 +347,9 @@ class CreateConnections(Module):
                 self.policies,
                 self.capacity,
                 _weight_shape(path, shape, weight_shape),
+                self.hint,
+                src.ids,
+                dst.ids,
             )
         )
 

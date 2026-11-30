@@ -1,0 +1,335 @@
+"""The dense format: a block of connections run as one tensor product.
+
+A `DenseBlock` (`plastax.state`) has no connection rows. Its weights are one
+array, and what it sends is the product of that array with a unit field at its
+sources, summed over the axes its destinations do not vary along. For a `Dense`
+layer on one position that is `W @ x`.
+
+Under construction: `plans/20261126T193513Z-dense-format.md` at the workspace
+root. The backward product is its transpose in the sources' values, and an update's
+totals are its transpose in the weights; both are taken from `product`.
+"""
+
+from __future__ import annotations
+
+import string
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from jaxtyping import Array
+
+from plastax._types import DEAD, FROM_ID, TO_ID, ConnIdx
+from plastax.state import Columns, DenseBlock, UnitRun
+from plastax.views import ConnView
+
+
+def _varies(block: DenseBlock, shape: tuple[int, ...]) -> str:
+    """The axes of a block that an operand of `shape` is longer than 1 along.
+
+    Args:
+        block: The block.
+        shape: The operand's shape, which broadcasts to the block's.
+
+    Returns:
+        One letter for each such axis, in order.
+    """
+    letters = string.ascii_lowercase[: len(block.shape)]
+    padded = (1,) * (len(block.shape) - len(shape)) + tuple(shape)
+    return "".join(letter for letter, n in zip(letters, padded, strict=True) if n != 1)
+
+
+def subscripts_of(block: DenseBlock) -> str:
+    """Give the einsum of a block's forward product.
+
+    Each operand is named by the axes it varies along. An axis the destinations
+    do not vary along is summed. The result has the destinations' axes that an
+    operand varies along; along any other the result is the same for every
+    destination, and `product` broadcasts it.
+
+    ```python
+    # Dense, every connection its own weight, positions p:  'ac,abc->ab'
+    # Dense, shared over positions:                          'ac,bc->ab'
+    # Dense on one position:                                 'b,ab->a'    (W @ x)
+    # a bias, one weight for each unit:                      ',ab->ab'
+    # a bias shared over positions:                          ',b->b'
+    ```
+
+    Args:
+        block: The block.
+
+    Returns:
+        The subscripts, for the sources' values and then the weights, each
+        without its axes of length 1.
+    """
+    x = _varies(block, block.src_shape)
+    w = _varies(block, block.weight_shape)
+    out = _varies(block, block.dst_shape)
+    kept = "".join(letter for letter in out if letter in x + w)
+    return f"{x},{w}->{kept}"
+
+
+def product(block: DenseBlock, w: Array, x: Array) -> Array:
+    """Compute what a block sends to each of its destinations.
+
+    Args:
+        block: The block.
+        w: Its weights, in `block.weight_shape`.
+        x: A value for each of its sources, in `block.src_shape`.
+
+    Returns:
+        For each destination, the sum over its connections of weight times
+        source value, in `block.dst_shape`.
+    """
+    spec = subscripts_of(block)
+    kept = spec.split("->")[1]
+    out = jnp.einsum(spec, jnp.squeeze(x), jnp.squeeze(w))
+    # Back among the block's axes, with length 1 along those it lost.
+    letters = string.ascii_lowercase[: len(block.shape)]
+    among = tuple(
+        n if letter in kept else 1
+        for letter, n in zip(letters, block.shape, strict=True)
+    )
+    lead = len(block.shape) - len(block.dst_shape)
+    return jnp.broadcast_to(out.reshape(among[lead:]), block.dst_shape)
+
+
+def product_transpose(block: DenseBlock, w: Array, g: Array) -> Array:
+    """Compute what a block sends back to each of its sources.
+
+    The transpose of `product`, which is linear in the sources' values. It is
+    taken from that function and the sources' shape alone
+    (`jax.linear_transpose`), so a block with another forward product needs no
+    second one written.
+
+    Args:
+        block: The block.
+        w: Its weights, in `block.weight_shape`.
+        g: A value for each of its destinations, in `block.dst_shape`.
+
+    Returns:
+        For each source, the sum over its connections of weight times
+        destination value, in `block.src_shape`.
+    """
+    like = jax.ShapeDtypeStruct(block.src_shape, w.dtype)
+    (back,) = jax.linear_transpose(lambda x: product(block, w, x), like)(g)
+    return back
+
+
+def ids_of(end: UnitRun | tuple[int, ...]) -> np.ndarray:
+    """Give the unit ids of one end of a block, flat, in row-major order.
+
+    Args:
+        end: The end: a run, or ids.
+
+    Returns:
+        The ids as an `int32` array.
+    """
+    if isinstance(end, UnitRun):
+        size = int(np.prod(end.shape, dtype=np.int64))
+        return np.arange(end.start, end.start + size, dtype=np.int32)
+    return np.asarray(end, dtype=np.int32)
+
+
+def read(
+    column: Array, end: UnitRun | tuple[int, ...], shape: tuple[int, ...]
+) -> Array:
+    """Read a unit field at one end of a block.
+
+    Args:
+        column: The field, one value for each unit.
+        end: The end: a run, or ids.
+        shape: The end's shape.
+
+    Returns:
+        The field's values at the end's units, in `shape`. A run is read as a
+        slice, and ids with one gather.
+    """
+    if isinstance(end, UnitRun):
+        size = int(np.prod(end.shape, dtype=np.int64))
+        return column[end.start : end.start + size].reshape(shape)
+    return column[jnp.asarray(ids_of(end))].reshape(shape)
+
+
+def adds_runs_by_slice() -> bool:
+    """Whether a product is added at a run of units by a slice write.
+
+    For a run, the slice write and the scatter-add are the same operation (see
+    `add_into`), so the choice changes no result, and
+    `tests/interface/test_dense_format.py` checks that on whole steps.
+
+    Which is faster depends on what the step is compiled for. On a GPU a
+    scatter into the `(batch, num_units)` accumulator is the part of a dense
+    step that grows with the batch and the depth, and the slice write removes
+    it: 0.32 to 0.24 ms for a step of the MNIST network, 3.2 to 2.0 at a batch
+    of 2048. On the CPU the slice write is a copy of the accumulator and was
+    slower (plan `20261126T193513Z-dense-format.md`, workspace root).
+
+    Returns:
+        False when the step is compiled for the CPU, True otherwise.
+    """
+    return jax.default_backend() != "cpu"
+
+
+def add_into(acc: Array, end: UnitRun | tuple[int, ...], values: Array) -> Array:
+    """Add a block's product into an accumulator, at the block's destinations.
+
+    For ids, one scatter-add of a value at each index. For a run it may be a
+    slice write instead (`adds_runs_by_slice`: one index, with the whole run as
+    its window), which is provably the same operation: a run is the
+    units `start, start + 1, ...` in the order of `values`, so
+
+    - value `k` is added at unit `start + k` either way, and
+    - no unit is named twice, so each unit receives exactly one addition and
+      there is no order of additions to differ in.
+
+    Each element of the result is `acc[i] + values[i - start]` computed once,
+    whichever form is traced. A run is a static fact (`UnitRun`), found when
+    the network is built, and its units exist, so nothing is out of range.
+
+    Args:
+        acc: The accumulator, one value for each unit.
+        end: The destinations: a run, or ids.
+        values: A value for each destination, in the end's shape.
+
+    Returns:
+        The accumulator with the values added.
+    """
+    flat = values.reshape(-1).astype(acc.dtype)
+    if isinstance(end, UnitRun) and adds_runs_by_slice():
+        size = int(np.prod(end.shape, dtype=np.int64))
+        return acc.at[end.start : end.start + size].add(flat)
+    ids = ids_of(end)
+    # Static, so checked on the host: a handle may name a unit twice.
+    unique = isinstance(end, UnitRun) or np.unique(ids).size == ids.size
+    return acc.at[jnp.asarray(ids)].add(flat, unique_indices=unique)
+
+
+def totals(block: DenseBlock, g: Array, x: Array) -> Array:
+    """Sum, for each weight of a block, a product of two unit fields over its uses.
+
+    What an update whose `contribution` is `u[at_dst, dst] * u[at_src, src]`
+    totals with `sum_`. It is the transpose of `product` in the weights, which
+    `product` is linear in for given source values (`jax.linear_transpose`).
+
+    Given a leading batch axis on both operands, the total is also summed over
+    the batch, as one contraction: a matrix for each sample is never formed.
+
+    Args:
+        block: The block.
+        g: The field at its destinations, in `block.dst_shape`, or with one
+            leading batch axis.
+        x: The field at its sources, in `block.src_shape`, or with the same
+            leading batch axis.
+
+    Returns:
+        The totals, in `block.weight_shape`.
+    """
+    batched = g.ndim == len(block.dst_shape) + 1
+
+    def sent(w: Array) -> Array:
+        if batched:
+            return jax.vmap(lambda sample: product(block, w, sample))(x)
+        return product(block, w, x)
+
+    like = jax.ShapeDtypeStruct(block.weight_shape, g.dtype)
+    (total,) = jax.linear_transpose(sent, like)(g)
+    return total
+
+
+def _end_index(block: DenseBlock, k: Array, shape: tuple[int, ...]) -> Array:
+    """Give, for each weight, its place in one end of the block.
+
+    A weight used by several connections (one that lacks an axis the end has,
+    or is 1 along it) is placed at its first use: 0 along that axis.
+
+    Args:
+        block: The block.
+        k: Places of weights, in row-major order of `block.weight_shape`.
+        shape: The end's shape.
+
+    Returns:
+        The place of each weight's unit in the end, in row-major order.
+    """
+    rank = len(block.shape)
+    of_weight = (1,) * (rank - len(block.weight_shape)) + block.weight_shape
+    of_end = (1,) * (rank - len(shape)) + tuple(shape)
+    along: list[Array] = []
+    rest = k
+    for n in reversed(of_weight):
+        along.append(rest % n)
+        rest = rest // n
+    along.reverse()
+    place = jnp.zeros_like(k)
+    for index, n_weight, n_end in zip(along, of_weight, of_end, strict=True):
+        place = place * n_end + (index if n_end != 1 and n_weight != 1 else 0)
+    return place
+
+
+def _end_ids(
+    block: DenseBlock, k: Array, end: UnitRun | tuple[int, ...], shape: tuple[int, ...]
+) -> Array:
+    place = _end_index(block, k, shape)
+    if isinstance(end, UnitRun):
+        return (end.start + place).astype(jnp.int32)
+    return jnp.asarray(ids_of(end))[place]
+
+
+def conn_columns(block: DenseBlock, arrays: Columns) -> Columns:
+    """Read a dense block as connections: one row for each of its weights.
+
+    The columns a `ConnView` is built over, so that a policy written for one
+    connection reads a dense layer as it reads any other. Row `k` is the weight
+    at place `k` of `block.weight_shape`. Its fields are the block's arrays,
+    flattened. Its ends follow from its place and are worked out, not stored:
+    integer arithmetic that costs nothing unless a policy reads them. For a
+    weight used by several connections they are the ends of its first use.
+
+    Args:
+        block: The block.
+        arrays: Its arrays (its entry in `NetworkState.dense`).
+
+    Returns:
+        The columns: every array of the block, `FROM_ID`, `TO_ID`, and `DEAD`,
+        which is False throughout.
+    """
+    size = int(np.prod(block.weight_shape, dtype=np.int64))
+    k = jnp.arange(size, dtype=jnp.int32)
+    columns: Columns = {name: array.reshape(-1) for name, array in arrays.items()}
+    columns[FROM_ID.name] = _end_ids(block, k, block.src, block.src_shape)
+    columns[TO_ID.name] = _end_ids(block, k, block.dst, block.dst_shape)
+    columns[DEAD.name] = jnp.zeros((size,), jnp.bool_)
+    return columns
+
+
+def step(
+    block: DenseBlock, policy: Any, arrays: Columns, g: Any, total: Any
+) -> Columns:
+    """Take one step of an update on every weight of a block.
+
+    Args:
+        block: The block.
+        policy: Its `UpdateConnPolicy`; only `step` is called.
+        arrays: The block's arrays.
+        g: The globals.
+        total: Each weight's total, in `block.weight_shape`.
+
+    Returns:
+        The block's arrays, with what `step` wrote. `step` reads the arrays as
+        they were given: no weight sees another's write.
+    """
+    size = int(np.prod(block.weight_shape, dtype=np.int64))
+    view = ConnView(conn_columns(block, arrays))
+
+    def one(k: Array, of_weight: Any) -> dict[str, Array]:
+        return dict(policy.step(view, ConnIdx(k), g, of_weight).fields)
+
+    flat = jax.tree.map(
+        lambda leaf: leaf.reshape((size, *leaf.shape[len(block.weight_shape) :])), total
+    )
+    writes = jax.vmap(one)(jnp.arange(size, dtype=jnp.int32), flat)
+    stepped = dict(arrays)
+    for name, written in writes.items():
+        stepped[name] = written.reshape(block.weight_shape).astype(arrays[name].dtype)
+    return stepped

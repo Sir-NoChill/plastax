@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 from plastax import init as px_init
-from plastax._types import Capacity
+from plastax._types import Capacity, Hint
 from plastax.init import Initializer
 from plastax.layers._module import Module
 from plastax.layers._policies import Given, split_pairs
@@ -18,6 +18,7 @@ from plastax.layers._primitives import (
     CreateConnections,
     CreateUnits,
     check_capacity,
+    check_hint,
 )
 from plastax.layers._units import ShapeError, Units
 from plastax.policies import (
@@ -65,6 +66,9 @@ class Dense(Module):
             `plastax.Capacity.INITIAL` (the default) for exactly as many as it
             has connections. The bias always has exactly as many as it starts
             with.
+        hint: What is predicted to run the layer best (a `plastax.Hint`), or None
+            for the engine's choice. It is the hint of both the weights and the
+            bias connections.
         forward: The layer's forward pass, a `plastax.policies.Forward`, or one
             object with `map`, `combine` and `apply`. Like each of the four below:
             a half the pair does not give is the network's, None says the layer
@@ -85,7 +89,7 @@ class Dense(Module):
             pair of its phase.
         ValueError: If `features` is less than 1.
         BuildError: If `capacity` is neither a `plastax.Capacity` nor a
-            non-negative integer.
+            non-negative integer, or `hint` is not a `plastax.Hint`.
     """
 
     def __init__(
@@ -97,6 +101,7 @@ class Dense(Module):
         init: Initializer | None = None,
         bias_init: Initializer | None = None,
         capacity: int | Capacity = Capacity.INITIAL,
+        hint: Hint | None = None,
         forward: Given[Forward[Any] | ForwardConnPolicy[Any, Any]] = INHERIT,
         backward: Given[Backward[Any] | BackwardConnPolicy[Any, Any]] = INHERIT,
         update: Given[Update[Any]] = INHERIT,
@@ -118,6 +123,7 @@ class Dense(Module):
         self.init = init
         self.bias_init = bias_init
         self.capacity = check_capacity(type(self).__name__, capacity)
+        self.hint = check_hint(type(self).__name__, hint)
         self.conn_policies, self.unit_policies = split_pairs(
             type(self).__name__,
             forward=forward,
@@ -140,6 +146,7 @@ class Dense(Module):
         self.weight = CreateConnections(
             init=self.init,
             capacity=self.capacity,
+            hint=self.hint,
             forward=conn.forward,
             backward=conn.backward,
             update=conn.update,
@@ -154,6 +161,7 @@ class Dense(Module):
             # A bias is learned as a weight is, and is never pruned or regrown.
             self.bias_weight = CreateConnections(
                 init=bias_init,
+                hint=self.hint,
                 forward=conn.forward,
                 backward=conn.backward,
                 update=conn.update,

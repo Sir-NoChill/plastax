@@ -24,7 +24,7 @@ from jax.experimental import sparse as jsparse
 from jax.extend.core import Literal
 from jaxtyping import Array, Bool, Float, Int32
 
-from plastax import monoid
+from plastax import dense, monoid
 from plastax import rng as rng_mod
 from plastax._types import (
     ACTIVATION,
@@ -51,6 +51,7 @@ from plastax.policies import (
 )
 from plastax.state import (
     Columns,
+    DenseBlock,
     NetworkState,
     NetworkStatic,
     Span,
@@ -213,6 +214,8 @@ def build_phases[GS](
         phases.append(build_update_unit_phase(net, static))
     if scopes.update_conn:
         phases.append(build_update_conn_phase(net, static))
+    if scopes.update_dense:
+        phases.append(build_update_dense_phase(net, static))
     if scopes.prune_unit:
         phases.append(build_prune_unit_phase(net, static))
     if scopes.prune_conn:
@@ -335,7 +338,11 @@ def build_batched_phases[GS](
         )
     if net.reset_global is not None:
         structural.append(_build_reset_global_phase(net))
-    update = build_batched_update_conn(net, static) if scopes.update_conn else None
+    update = (
+        build_batched_update_conn(net, static)
+        if scopes.update_conn or scopes.update_dense
+        else None
+    )
     return BatchedPhases(
         forward,
         loss,
@@ -471,8 +478,12 @@ def _bucket_spans(
         and no run at all for a bucket the phase does not apply in, which then
         traces nothing.
     """
+    capacity = bucket[DEAD.name].shape[0]
+    if capacity == 0:
+        # A bucket with no slots is provably empty (see the builder): no run.
+        return ()
     if spans is None:
-        return ((0, bucket[DEAD.name].shape[0]),)
+        return ((0, capacity),)
     return spans[index]
 
 
@@ -498,6 +509,8 @@ def _swept[GS](
         The bucket's columns after the sweep; the same columns, untouched, for
         a bucket the phase does not apply in.
     """
+    if bucket[DEAD.name].shape[0] == 0:
+        return bucket  # No slots: provably empty (see the builder).
     if spans is None:
         return sweep(units, bucket, g)
     return sweep(units, bucket, g, spans[index]) if spans[index] else bucket
@@ -523,9 +536,13 @@ def build_batched_update_conn[GS](
     Returns:
         `(state, batched_units) -> state` with updated connections.
     """
+    scopes = phase_scopes(net, static)
     updates = [
-        _batched_update_conn_of(net, static, scope)
-        for scope in phase_scopes(net, static).update_conn
+        _batched_update_conn_of(net, static, scope) for scope in scopes.update_conn
+    ]
+    # A dense block is no bucket's: its update is its own, on its own arrays.
+    updates += [
+        _batched_update_dense_of(static, update) for update in scopes.update_dense
     ]
     assert updates  # only built when some connection has an update
 
@@ -535,6 +552,109 @@ def build_batched_update_conn[GS](
         return state
 
     return update_all
+
+
+def _dense_total(
+    static: NetworkStatic, update: Any, units: Columns, *, batched: bool
+) -> tuple[DenseBlock, Any]:
+    """The totals of one dense block's update, from the unit columns.
+
+    Args:
+        static: static network configuration, holding the block.
+        update: the block and its policy (a `DenseUpdate`).
+        units: the unit columns, each with a leading batch axis if `batched`.
+        batched: whether the columns are a batch.
+
+    Returns:
+        The block, and for each of its weights the sum over its uses (and
+        over the batch) of the product its policy declares.
+    """
+    block = static.dense[update.block]
+    at_dst, at_src = update.policy.product_of
+
+    def at(field: UnitField[Any], end: Any, shape: tuple[int, ...]) -> jax.Array:
+        column = units[field.name]
+        if batched:
+            return jax.vmap(lambda one: dense.read(one, end, shape))(column)
+        return dense.read(column, end, shape)
+
+    g = at(at_dst, block.dst, block.dst_shape)
+    x = at(at_src, block.src, block.src_shape)
+    return block, dense.totals(block, g, x)
+
+
+def _stepped_dense[GS](
+    state: NetworkState[GS], update: Any, block: DenseBlock, total: Any
+) -> NetworkState[GS]:
+    arrays = list(state.dense)
+    arrays[update.block] = dense.step(
+        block, update.policy, arrays[update.block], state.globals_, total
+    )
+    return dataclasses.replace(state, dense=tuple(arrays))
+
+
+def _batched_update_dense_of[GS](
+    static: NetworkStatic, update: Any
+) -> Callable[[NetworkState[GS], Columns], NetworkState[GS]]:
+    """One dense block's update from a batch of unit states.
+
+    The totals are summed over each weight's uses and over the batch in one
+    contraction, averaged, and `step` is called once for each weight: for a
+    gradient rule, one step on the gradient of the batch-mean loss, as for a
+    layer on rows.
+
+    Type Args:
+        GS: the user's global-state pytree, opaque to the framework.
+
+    Args:
+        static: static network configuration, holding the block.
+        update: the block and its policy (a `DenseUpdate`).
+
+    Returns:
+        `(state, batched_units) -> state` with that block's arrays updated.
+    """
+
+    def run(state: NetworkState[GS], units_b: Columns) -> NetworkState[GS]:
+        batch = next(iter(units_b.values())).shape[0]
+        block, summed = _dense_total(static, update, units_b, batched=True)
+        return _stepped_dense(state, update, block, summed / jnp.float32(batch))
+
+    return run
+
+
+def build_update_dense_phase[GS](
+    net: type[Network[GS]], static: NetworkStatic
+) -> Phase[GS]:
+    """Update every dense block that has an update: its totals, then one step each.
+
+    A dense block's update declares `product_of`, so its totals are one tensor
+    product of two unit fields, and `step` is mapped over the block's own
+    arrays. It reads units and its own arrays only, so its place among the
+    connection updates does not matter.
+
+    Type Args:
+        GS: the user's global-state pytree, opaque to the framework.
+
+    Args:
+        net: the network's trait class.
+        static: static network configuration, holding the blocks.
+
+    Returns:
+        The phase function.
+    """
+    updates = phase_scopes(net, static).update_dense
+    assert updates  # build_phases only calls this when there is one
+
+    def update_dense_phase(
+        state: NetworkState[GS], inputs: StepInputs
+    ) -> tuple[NetworkState[GS], Float[Array, ""]]:
+        del inputs
+        for update in updates:
+            block, total = _dense_total(static, update, state.units, batched=False)
+            state = _stepped_dense(state, update, block, total)
+        return state, jnp.float32(0.0)
+
+    return update_dense_phase
 
 
 def _batched_update_conn_of[GS](
@@ -1307,12 +1427,19 @@ class _Walk:
         applies: For each unit policy: its apply function, the accumulator it
             reads, and a mask of its units (None for every unit).
         num_units: Total unit count.
+        dense: For each block run as a tensor product that sends in the pass:
+            the block, its place in `NetworkState.dense`, the unit field its
+            product reads, and the accumulator it is added into.
+        backward: Whether the pass goes backward: a dense block then reads at
+            its destinations and sends to its sources.
     """
 
     combines: tuple[Any, ...]
     sends: tuple[tuple[Callable[..., Any], int, Any], ...]
     applies: tuple[tuple[Callable[..., Any], int, Any], ...]
     num_units: int
+    dense: tuple[tuple[DenseBlock, int, UnitField[Any], int], ...] = ()
+    backward: bool = False
 
     def identities(self) -> list[Any]:
         """One accumulator per `combine`, every unit at its identity."""
@@ -1354,6 +1481,40 @@ class _Walk:
                     None if spans is None else runs,
                     shared,
                 )
+        return accs
+
+    def send_dense(
+        self, units: Columns, arrays: tuple[Columns, ...], level: int, accs: list[Any]
+    ) -> list[Any]:
+        """Add what every dense block whose sources are on a level sends.
+
+        Going forward a block reads its field at its sources and adds the
+        product at its destinations. Going backward it reads at its
+        destinations and adds the transposed product at its sources. Either
+        way it sends with the bucket of its sources' level.
+
+        Args:
+            units: the unit columns.
+            arrays: the arrays of every dense block (`NetworkState.dense`).
+            level: the level, which is the bucket being sent.
+            accs: the accumulators.
+
+        Returns:
+            The accumulators with those blocks' products added. Unchanged, and
+            nothing traced, for a level no dense block sends from.
+        """
+        accs = list(accs)
+        for block, place, field, into in self.dense:
+            if block.level != level:
+                continue
+            w = arrays[place][WEIGHT.name]
+            if self.backward:
+                g = dense.read(units[field.name], block.dst, block.dst_shape)
+                sent, end = dense.product_transpose(block, w, g), block.src
+            else:
+                x = dense.read(units[field.name], block.src, block.src_shape)
+                sent, end = dense.product(block, w, x), block.dst
+            accs[into] = dense.add_into(accs[into], end, sent)
         return accs
 
     def apply(
@@ -1442,7 +1603,13 @@ def _walk_of(pass_: Any, static: NetworkStatic, *, forward: bool) -> _Walk:
         )
         for scope, into in pass_.units
     )
-    return _Walk(tuple(pass_.combines), sends, applies, num_units)
+    blocks = tuple(
+        (static.dense[send.block], send.block, send.field, send.into)
+        for send in pass_.dense
+    )
+    return _Walk(
+        tuple(pass_.combines), sends, applies, num_units, blocks, backward=not forward
+    )
 
 
 def _products_of(pass_: Any, bucket: Columns, index: int) -> list[tuple[Any, int, Any]]:
@@ -1495,6 +1662,8 @@ def build_csr_forward[GS](
     reduce_shards = _shard_sum(static)
     product = bucket_product(engine, num_units)
     vapply = jax.vmap(walk.apply, in_axes=(0, 0, None, None))
+    # A dense block is no bucket's: it sends beside the bucket of its level.
+    vsend = jax.vmap(walk.send_dense, in_axes=(0, None, None, 0))
 
     def forward(state: NetworkState[GS], units_b: Columns) -> Columns:
         level = state.units[LEVEL.name]
@@ -1512,6 +1681,7 @@ def build_csr_forward[GS](
                 )
                 if sent is not None:
                     accs[into] = accs[into] + reduce_shards(sent.T)
+            accs = vsend(units_b, state.dense, level_idx, accs)
             finalize = (level == level_idx + 1) & not_input
             units_b, accs = vapply(units_b, accs, state.globals_, finalize)
         return units_b
@@ -1546,6 +1716,8 @@ def build_csr_backward[GS](
     num_levels = len(static.level_capacities)
     not_input = ~unit_id_mask(static.input_ids, num_units)
     vapply = jax.vmap(walk.apply, in_axes=(0, 0, None, None))
+    # A dense block is no bucket's: it sends beside the bucket of its level.
+    vsend = jax.vmap(walk.send_dense, in_axes=(0, None, None, 0))
     reduce_shards = _shard_sum(static)
     product = bucket_product(engine, num_units)
 
@@ -1569,6 +1741,7 @@ def build_csr_backward[GS](
                 )
                 if sent is not None:
                     accs[into] = accs[into] + reduce_shards(sent.T)
+            accs = vsend(units_b, state.dense, level_idx, accs)
             finalize = (level == level_idx) & not_input
             units_b, accs = vapply(units_b, accs, state.globals_, finalize)
         return units_b
@@ -1646,6 +1819,7 @@ def _build_forward_topological_phase[GS](
             accs = walk.accumulate(
                 units, state.conns[level_idx], level_idx, accs, g, _store(state)
             )
+            accs = walk.send_dense(units, state.dense, level_idx, accs)
             finalize = (unit_level == level_idx + 1) & not_input
             units, accs = walk.apply(units, accs, g, finalize)
         return dataclasses.replace(state, units=units), jnp.float32(0.0)
@@ -1732,6 +1906,7 @@ def _build_backward_topological_phase[GS](
             accs = walk.accumulate(
                 units, state.conns[level_idx], level_idx, accs, g, _store(state)
             )
+            accs = walk.send_dense(units, state.dense, level_idx, accs)
             finalize = (unit_level == level_idx) & not_input
             units, accs = walk.apply(units, accs, g, finalize)
         return dataclasses.replace(state, units=units), jnp.float32(0.0)

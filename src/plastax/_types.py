@@ -57,6 +57,37 @@ class Capacity(enum.Enum):
     INITIAL = "initial"
 
 
+class Format(enum.Enum):
+    """How a block of connections is stored and run.
+
+    Attributes:
+        AUTO: The engine's choice. Today that is connection rows.
+        COO: Connection rows in any order. Recorded; changes nothing yet.
+        CSR: Connection rows sorted by destination. Recorded; changes nothing yet.
+        DENSE: No connection rows: the weights are one array and the block is one
+            tensor operation.
+    """
+
+    AUTO = "auto"
+    COO = "coo"
+    CSR = "csr"
+    DENSE = "dense"
+
+
+@dataclasses.dataclass(frozen=True)
+class Hint:
+    """What the user predicts will run a layer best, given to it as `hint=`.
+
+    A hint the layer cannot honour is an error when the network is built, never
+    a silent fall back.
+
+    Attributes:
+        format: How the layer's connections are stored and run.
+    """
+
+    format: Format = Format.AUTO
+
+
 @dataclasses.dataclass(frozen=True)
 class ShardSpec:
     """Scheme-A sharding config: connections split over a device-mesh axis.

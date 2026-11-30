@@ -270,6 +270,18 @@ class ScoreAddConnPolicy[GS](Protocol):
     at runtime). For growth whose cost follows the churn rather than the
     arena, see `ProposeAddConnPolicy`.
 
+    **On a layer.** Given to a layer as ``grow=``, the rule scores every pair
+    of the layer's sources and destinations, the sources in ascending order
+    and for each the destinations, and what it grows is stored in the layer's
+    own free slots. ``candidates`` is ``"exhaustive"``: a shortlist is refused.
+    ``selection`` is ``"top_k"`` by default and takes its number from
+    ``max_new_per_step``; ``on_overflow`` is ``"drop"``. The attributes that
+    place growth by level are refused, as for a `ProposeAddConnPolicy` on a
+    layer. ``score`` is called once per growth step with the units as the
+    step left them; in a batched step those are the units reduced over the
+    batch, so a score that needs each sample's own values (the mean over the
+    batch of a product of two unit fields) cannot be written yet.
+
     Type Args:
         GS: the global state type threaded through the network.
     """

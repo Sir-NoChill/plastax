@@ -16,7 +16,8 @@ Module scopes (src/plastax/):
 - `network` — network.py (Network base, class-definition validation)
 - `policies` — policies/ (policy Protocols, shipped policies, phase pairs)
 - `sweep` — sweep.py (gather/map/reduce/apply core)
-- `phases` — phases.py (phase builders, elision, StepInputs)
+- `phases` — phases.py (phase builders, elision, StepInputs) and layer_growth.py
+  (the phase of connection growth that belongs to one layer)
 - `topo` — topo.py (levels, resort, capacity policy)
 - `step` — step.py (assembly, jit, donation, caching)
 - `builder` — builder.py (host construction, finalize, from_topology)

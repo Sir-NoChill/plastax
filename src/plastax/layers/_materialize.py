@@ -39,6 +39,7 @@ from plastax._types import (
     UnitIdx,
 )
 from plastax.builder import BlockSpan, NetworkBuilder
+from plastax.distributed import refuse_sharded_layers
 from plastax.init import Fans
 from plastax.layers._growth import check_growing_levels, growing
 from plastax.layers._module import BuildError, _show
@@ -727,17 +728,20 @@ def materialize[GS](
         The `(static, state)` pair, as `NetworkBuilder.from_edges` returns it.
 
     Raises:
-        BuildError: If a connection leads into a constant unit, if the connections
-            close a cycle and `check_cycle` is on, if an initializer cannot be
-            called or does not return weights of its block's shape, or if a layer
-            is given a number as its capacity and it cannot be honoured: the
-            network grows connections of its own, the layer has no connections, or
-            its sources are on several levels. Also if a layer is hinted
-            `plastax.Format.DENSE` and cannot be run so (see `_check_dense`), or
-            its sources are on several levels. Also if a layer given a growth
-            rule has no connections, sources on several levels, or a destination
-            that is not on a deeper level than its sources.
+        BuildError: If the network has a `sharding` (a network built from a
+            topology is not sharded), if a connection leads into a constant unit,
+            if the connections close a cycle and `check_cycle` is on, if an
+            initializer cannot be called or does not return weights of its
+            block's shape, or if a layer is given a number as its capacity and
+            it cannot be honoured: the network grows connections of its own, the
+            layer has no connections, or its sources are on several levels. Also
+            if a layer is hinted `plastax.Format.DENSE` and cannot be run so (see
+            `_check_dense`), or its sources are on several levels. Also if a
+            layer given a growth rule has no connections, sources on several
+            levels, or a destination that is not on a deeper level than its
+            sources.
     """
+    refuse_sharded_layers(net.sharding, True, net.__name__)
     _check_dense(record, net)
     if record.blocks:
         src = np.concatenate([block.src for block in record.blocks])

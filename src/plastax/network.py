@@ -341,6 +341,7 @@ class Network[GS]:
         check_layer_growth(name, record)
         _refuse_layer_policies(cls, table, record)
         _refuse_unbuilt_sharing(cls, table, record)
+        _check_pruning_per_weight(cls, table, record)
         return materialize(
             record,
             cls,
@@ -550,6 +551,71 @@ def _refuse_unbuilt_sharing(
                     f"{type(policy).__name__}; {why}. Give the layer "
                     f"`{phase}=None`, or build it without `shared=True`"
                 )
+
+
+def _check_pruning_per_weight(
+    cls: type[Network[Any]], table: PolicyTable, record: Record
+) -> None:
+    """Refuse a pruning that removes whole weights where it cannot.
+
+    A pruning policy with `per = "weight"` removes a shared weight at all its
+    uses, and its predicate takes no unit view. It is for a layer that shares
+    weights; in a layer where every connection has its own weight there is
+    nothing for it to say that the plain form does not.
+
+    Args:
+        cls: the network class.
+        table: its resolved policies.
+        record: its traced topology.
+
+    Raises:
+        BuildError: if a policy's `per` is not `"use"` or `"weight"`, if a
+            block that does not share has a policy with `per = "weight"`, or if
+            the predicate of such a policy does not take `(c, cid, g)`.
+    """
+    # Imported here: plastax.layers imports this module.
+    from plastax.layers import BuildError
+
+    for block, policies in zip(record.blocks, table.conns, strict=True):
+        policy = policies.prune
+        if policy is None:
+            continue
+        name = f"{type(policy).__name__} (the pruning of {'/'.join(block.path)})"
+        per: object = getattr(policy, "per", "use")
+        if per not in ("use", "weight"):
+            raise BuildError(
+                f"{cls.__name__}: {name} has per = {per!r}. A pruning is per "
+                f'"use", which is the default, or per "weight"'
+            )
+        if per == "use":
+            continue
+        if block.weight_shape is None:
+            raise BuildError(
+                f'{cls.__name__}: {name} has per = "weight", and the layer does '
+                f"not share weights: each of its connections has a weight of its "
+                f"own, so removing a weight is removing a connection. Leave `per` "
+                f"out and take the unit view, as `predicate(self, u, c, cid, g)`, "
+                f"or give the policy to the layers that share only"
+            )
+        predicate: Any = getattr(policy, "predicate")  # noqa: B009 - the table types it loosely
+        parameters = inspect.signature(predicate).parameters.values()
+        positional = [
+            p
+            for p in parameters
+            if p.kind
+            in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
+        ]
+        variadic = any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in parameters)
+        if not variadic and len(positional) != 3:
+            raise BuildError(
+                f'{cls.__name__}: {name} has per = "weight", and its predicate '
+                f"takes {len(positional)} arguments after self. A pruning per "
+                f"weight is asked once for a weight and is given no units: write "
+                f"`predicate(self, c, cid, g)`"
+            )
 
 
 def _refuse_layer_policies(

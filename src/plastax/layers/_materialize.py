@@ -443,14 +443,14 @@ def _check_dense(record: Record, net: type[Network[Any]]) -> None:
         )
     if net.sharding is not None:
         raise refuse(first, "a dense layer is not run sharded", rows)
-    for policy, what in (
+    for growth, what in (
         (resolved.grow_conn, "grows connections between any two units"),
         (resolved.grow_unit, "adds units"),
     ):
-        if policy is not None:
+        if growth is not None:
             raise refuse(
                 first,
-                f"{name} {what} ({type(policy).__name__}). A dense layer is "
+                f"{name} {what} ({type(growth).__name__}). A dense layer is "
                 f"only run in a network whose units and levels do not change",
                 rows,
             )

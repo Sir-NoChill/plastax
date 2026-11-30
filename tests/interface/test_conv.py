@@ -60,7 +60,9 @@ def network(
     attributes = {
         "topology": Topology(),
         "input_shape": shape,
-        "forward": sw.WeightedSum(),
+        # The connection half says its `map` is the weight times a field, which
+        # a layer run as a tensor product needs; on rows it changes nothing.
+        "forward": px.policies.Forward(conn=sw.LinearForward(), unit=sw.WeightedSum()),
         **fields,
     }
     return type("Net", (px.Network,), attributes)
@@ -315,12 +317,124 @@ def test_padding_is_valid_same_or_pairs(padding: Any) -> None:
     assert '"valid", "same", or a (low, high) pair' in message
 
 
-def test_a_convolution_is_not_run_as_a_tensor_operation_yet() -> None:
-    with pytest.raises(BuildError, match="stored as connection rows for now"):
-        Conv(2, 3, hint=px.Hint(format=px.Format.DENSE))
-
-
 def test_a_shared_convolution_grows_weights_and_not_pairs() -> None:
     conv = Conv(2, 3, grow=px.policies.Grow(conn=growth.Pairs()))
 
     assert "in a layer that shares weights" in refused(conv, (5, 5, 1))
+
+
+# --------------------------------------------------------------------------- #
+# Run as one tensor operation: `hint=px.Hint(format=px.Format.DENSE)`
+# --------------------------------------------------------------------------- #
+DENSE = px.Hint(format=px.Format.DENSE)
+
+
+def test_a_dense_convolution_has_no_rows_and_one_kernel() -> None:
+    static, state = network(Conv(2, 3, padding="same", hint=DENSE), (5, 5, 1)).build(
+        KEY
+    )
+
+    assert live(state) == 0 and static.num_shared == 0
+    kernel, bias = static.dense
+    assert kernel.path == ("conv", "weight") and kernel.conv is not None
+    assert kernel.conv.padding == ((1, 1), (1, 1)) and kernel.conv.stride == (1, 1)
+    assert (kernel.src_shape, kernel.dst_shape) == ((5, 5, 1), (5, 5, 2))
+    assert kernel.weight_shape == (3, 3, 1, 2)
+    assert bias.conv is None and bias.weight_shape == (2,)
+    assert np.asarray(state.dense[0]["weight"]).shape == (3, 3, 1, 2)
+
+
+@pytest.mark.parametrize(("shape", "features", "kernel", "how"), WAYS)
+def test_a_dense_convolution_is_the_convolution_of_jax_lax(
+    shape: tuple[int, ...], features: int, kernel: tuple[int, ...], how: dict[str, Any]
+) -> None:
+    x, weights = data(shape, features, kernel)
+    conv = Conv(
+        features, kernel, bias=False, init=px.init.array(weights), hint=DENSE, **how
+    )
+
+    static, state = stepped(network(conv, shape), x)
+
+    expected = np.asarray(lax_conv(x, weights, **how))
+    np.testing.assert_allclose(outputs(static, state), expected, rtol=1e-4, atol=1e-5)
+
+
+def two_convolutions(hint: px.Hint | None) -> type[px.Network[None]]:
+    """A strided convolution with same padding, then a valid one, with biases."""
+
+    class Topology(pxl.Module):
+        def setup(self) -> None:
+            self.first = Conv(3, 3, stride=2, padding="same", hint=hint)
+            self.second = Conv(2, 2, hint=hint)
+
+        def __call__(self, x: pxl.Units) -> pxl.Units:
+            return self.second(self.first(x))
+
+    fields = {
+        "topology": Topology(),
+        "input_shape": (7, 6, 2),
+        "forward": px.policies.Forward(conn=sw.LinearForward(), unit=sw.WeightedSum()),
+        "backward": px.policies.Backward(conn=sw.SendGrad(), unit=sw.KeepGrad()),
+        "loss": sw.SquaredError(),
+        "optimizer": px.optim.adam(LR, sw.GRAD),
+        "extra_unit_fields": (sw.GRAD, sw.SEED),
+        "batch_reduction": px.policies.MeanFloatFirstRest(),
+    }
+    return type("Net", (px.Network,), fields)
+
+
+@pytest.mark.parametrize("batch", [None, 2])
+def test_dense_convolutions_train_as_the_same_convolutions_on_rows(
+    batch: int | None,
+) -> None:
+    """Three Adam steps: the kernels, the biases and Adam's moments agree."""
+    rng = np.random.default_rng(1)
+    x = rng.normal(size=(7, 6, 2)).astype(np.float32)
+    target = rng.normal(size=(3, 2, 2)).astype(np.float32)
+    if batch is not None:
+        x, target = np.stack([x] * batch), np.stack([target] * batch)
+    given = px.StepInputs(inputs=jnp.asarray(x), targets=jnp.asarray(target))
+
+    def train(hint: px.Hint | None) -> tuple[Any, Any, list[float]]:
+        net = two_convolutions(hint)
+        static, state = net.build(KEY)
+        step = px.make_step(net, static, batch_size=batch)
+        losses = []
+        for _ in range(3):
+            result = step(state, given)
+            state = result.state
+            losses.append(float(np.mean(result.loss)))
+        return static, state, losses
+
+    static, dense, dense_losses = train(DENSE)
+    _, rows, rows_losses = train(None)
+
+    np.testing.assert_allclose(dense_losses, rows_losses, rtol=1e-4, atol=1e-6)
+    # On rows the store holds the four blocks one after another, in the order the
+    # dense blocks are listed.
+    start = 0
+    for block, arrays in zip(static.dense, dense.dense, strict=True):
+        size = int(np.prod(block.weight_shape))
+        for name in ("weight", "opt/m", "opt/v"):
+            held = np.asarray(rows.shared[name])[start : start + size]
+            np.testing.assert_allclose(
+                np.asarray(arrays[name]).reshape(-1),
+                held,
+                rtol=2e-4,
+                atol=1e-6,
+                err_msg=f"{block.path} {name}",
+            )
+        start += size
+
+
+def test_a_convolution_with_a_weight_for_every_tap_is_not_run_dense() -> None:
+    with pytest.raises(BuildError, match="one tensor operation with one kernel"):
+        Conv(2, 3, shared=False, hint=DENSE)
+
+
+def test_a_dense_convolution_is_not_pruned_yet() -> None:
+    conv = Conv(2, 3, hint=DENSE, prune=px.policies.Prune(conn=Heavier()))
+
+    message = refused(conv, (5, 5, 1))
+
+    assert "pruning in a dense layer (by masking) is not built yet" in message

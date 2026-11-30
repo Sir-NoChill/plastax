@@ -29,6 +29,7 @@ SMOKE: dict[str, tuple[str, ...]] = {
         "test_shared_weights.py",
         "test_shared_weight_pruning.py",
         "test_shared_weight_growth.py",
+        "test_shared_rewiring.py",
         "test_dense_record.py",
         "test_primitives_record.py",
     ),

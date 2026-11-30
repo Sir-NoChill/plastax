@@ -111,6 +111,26 @@ class UnitRun:
 
 
 @dataclasses.dataclass(frozen=True)
+class Convolution:
+    """How a block of connections is one convolution of its sources.
+
+    The block's sources are a grid of units with channels last, its
+    destinations another, and its weights a kernel of shape
+    `kernel + (channels, features)`: the operands of
+    `jax.lax.conv_general_dilated` for one sample.
+
+    Attributes:
+        stride: The step between windows along each spatial axis.
+        padding: The zeros before and after each spatial axis.
+        dilation: The step between the kernel's taps along each spatial axis.
+    """
+
+    stride: tuple[int, ...]
+    padding: tuple[tuple[int, int], ...]
+    dilation: tuple[int, ...]
+
+
+@dataclasses.dataclass(frozen=True)
 class DenseBlock:
     """One block of connections run as a tensor operation, not stored as rows.
 
@@ -134,6 +154,10 @@ class DenseBlock:
             every connection has its own weight.
         level: The level every source unit is on: the block sends when the
             connections whose sources are on that level do.
+        conv: None for a block that is the plain product of its three
+            operands. Otherwise the block is a convolution: `src_shape` is the
+            input grid with its channels, `dst_shape` the output grid with its
+            features, `weight_shape` the kernel, and `shape` is not used.
     """
 
     path: tuple[str, ...]
@@ -144,6 +168,7 @@ class DenseBlock:
     dst_shape: tuple[int, ...]
     weight_shape: tuple[int, ...]
     level: int
+    conv: Convolution | None = None
 
 
 @jax.tree_util.register_dataclass

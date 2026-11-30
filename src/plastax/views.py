@@ -25,7 +25,8 @@ from plastax._types import (
     _Field,
     _refuse,
 )
-from plastax.state import Columns
+from plastax.rng import Rng
+from plastax.state import Columns, UnitRun
 
 DT = TypeVar("DT", bound=np.generic)
 
@@ -128,6 +129,104 @@ class ConnView:
         index = self._cols[WEIGHT_INDEX.name][idx]
         through = held.at[index].get(mode="fill", fill_value=0)
         return jnp.where(index < held.shape[0], through, own)
+
+
+type Population = UnitRun | tuple[int, ...]
+"""The units at one end of a layer: a run of consecutive ids, or the ids."""
+
+
+def _count(population: Population) -> int:
+    """How many units a population has."""
+    if isinstance(population, UnitRun):
+        return int(np.prod(population.shape))
+    return len(population)
+
+
+def _kth(population: Population, k: Int32[Array, ""]) -> UnitIdx:
+    """The k-th unit of a population, by ascending id.
+
+    Args:
+        population: The units.
+        k: The position, in [0, the population's size).
+
+    Returns:
+        The unit's id: an addition for a run, a gather from a constant for ids.
+    """
+    at = jnp.asarray(k, jnp.int32)
+    if isinstance(population, UnitRun):
+        return UnitIdx(jnp.int32(population.start) + at)
+    return UnitIdx(jnp.asarray(sorted(population), jnp.int32)[at])
+
+
+@dataclasses.dataclass(frozen=True)
+class LayerView:
+    """One layer's population, as the layer's growth rule sees it.
+
+    A layer's population is the units it was called with (its sources) and the
+    units it returned (its destinations). The view is static: it is made once,
+    when the step is compiled, and holds no state. A unit that has been pruned
+    is still in the population and may be returned; a proposal with such an end
+    is vetoed.
+    """
+
+    _sources: Population
+    _destinations: Population
+
+    @property
+    def num_sources(self) -> int:
+        """How many sources the layer has, a Python int."""
+        return _count(self._sources)
+
+    @property
+    def num_destinations(self) -> int:
+        """How many destinations the layer has, a Python int."""
+        return _count(self._destinations)
+
+    def source(self, k: Int32[Array, ""]) -> UnitIdx:
+        """Return the k-th source of the layer, by ascending unit id.
+
+        Args:
+            k: The position, in [0, `num_sources`).
+
+        Returns:
+            The unit's index.
+        """
+        return _kth(self._sources, k)
+
+    def destination(self, k: Int32[Array, ""]) -> UnitIdx:
+        """Return the k-th destination of the layer, by ascending unit id.
+
+        Args:
+            k: The position, in [0, `num_destinations`).
+
+        Returns:
+            The unit's index.
+        """
+        return _kth(self._destinations, k)
+
+    def random_source(self, rng: Rng) -> UnitIdx:
+        """Draw one source of the layer, each equally likely.
+
+        Args:
+            rng: The proposal's draw stream; one draw is taken from it.
+
+        Returns:
+            `source(rng.uniform_int(num_sources))`.
+        """
+        return self.source(rng.uniform_int(self.num_sources).astype(jnp.int32))
+
+    def random_destination(self, rng: Rng) -> UnitIdx:
+        """Draw one destination of the layer, each equally likely.
+
+        Args:
+            rng: The proposal's draw stream; one draw is taken from it.
+
+        Returns:
+            `destination(rng.uniform_int(num_destinations))`.
+        """
+        return self.destination(
+            rng.uniform_int(self.num_destinations).astype(jnp.int32)
+        )
 
 
 def _named[F: _Field[Any]](

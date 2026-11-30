@@ -171,6 +171,9 @@ class LayerView:
 
     _sources: Population
     _destinations: Population
+    # For a layer that shares weights: the first of its weights in the store,
+    # and how many it has.
+    _weights: tuple[int, int] | None = None
 
     @property
     def num_sources(self) -> int:
@@ -214,6 +217,44 @@ class LayerView:
             `source(rng.uniform_int(num_sources))`.
         """
         return self.source(rng.uniform_int(self.num_sources).astype(jnp.int32))
+
+    @property
+    def num_weights(self) -> int:
+        """How many shared weights the layer has; 0 for a layer that shares none."""
+        return 0 if self._weights is None else self._weights[1]
+
+    def weight(self, k: Int32[Array, ""]) -> Int32[Array, ""]:
+        """Return the k-th shared weight of the layer, to propose it for growth.
+
+        The weights are counted in row-major order over the layer's weight
+        shape, as its kernel is laid out.
+
+        Args:
+            k: The position, in [0, `num_weights`).
+
+        Returns:
+            The weight, as a `WeightProposal` names it.
+        """
+        if self._weights is None:
+            _refuse(
+                "This layer shares no weights, so it has none to name: its "
+                "growth rule proposes pairs of units."
+            )
+        assert self._weights is not None
+        return jnp.int32(self._weights[0]) + jnp.asarray(k, jnp.int32)
+
+    def random_weight(self, rng: Rng) -> Int32[Array, ""]:
+        """Draw one shared weight of the layer, each equally likely.
+
+        Args:
+            rng: The proposal's draw stream; one draw is taken from it.
+
+        Returns:
+            `weight(rng.uniform_int(num_weights))`.
+        """
+        if self._weights is None:
+            return self.weight(jnp.int32(0))
+        return self.weight(rng.uniform_int(self.num_weights).astype(jnp.int32))
 
     def random_destination(self, rng: Rng) -> UnitIdx:
         """Draw one destination of the layer, each equally likely.

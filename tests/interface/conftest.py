@@ -34,6 +34,7 @@ SMOKE: dict[str, tuple[str, ...]] = {
         "test_primitives_record.py",
     ),
     "sharding": ("test_sharding_refused.py",),
+    "conv": ("test_conv.py", "test_where.py"),
 }
 
 

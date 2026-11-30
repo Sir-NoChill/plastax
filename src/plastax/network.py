@@ -25,6 +25,7 @@ from plastax._types import (
     ShardSpec,
     UnitField,
 )
+from plastax.distributed import refuse_sharded_layers
 from plastax.monoid import LINEAR_SEMIRINGS, Monoid
 from plastax.optim import Optimizer
 from plastax.policies import (
@@ -279,7 +280,8 @@ class Network[GS]:
             are given in.
 
         Raises:
-            BuildError: if the class has no `topology` or no `input_shape`, if
+            BuildError: if the class has a `sharding` (a network built from a
+                topology is not sharded), no `topology` or no `input_shape`, if
                 the topology does not take exactly one handle, if the policies
                 have a fault (see `faults`), if a layer's growth rule says
                 something a layer cannot run, if a layer differs from the
@@ -294,6 +296,7 @@ class Network[GS]:
         from plastax.layers._growth import check_layer_growth
 
         name = cls.__name__
+        refuse_sharded_layers(cls.sharding, cls.topology is not None, name)
         record = cls._trace()
         if len(record.outputs) != 1:
             raise NotImplementedError(

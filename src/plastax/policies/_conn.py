@@ -194,6 +194,17 @@ class UpdateConnPolicy[Total, GS](Protocol):
 class PruneConnPolicy[GS](Protocol):
     """Connection pruning policy: tombstone connections by predicate.
 
+    **Per weight.** In a layer that shares weights, a policy with
+    ``per = "weight"`` (read structurally; ``"use"`` when absent) removes a
+    weight at every use of it at once, which is what pruning a kernel entry
+    means. Its predicate is `predicate(self, c, cid, g)`: it is given no unit
+    view, as `UpdateConnPolicy.step` is given none, and is asked once for each
+    shared weight that has a live use, with the weight's lowest live use as
+    `cid`. A weight it holds for loses every use. Without ``per = "weight"``
+    the predicate is asked for each use and removes that use alone; the weight
+    and its other uses stay. A policy with ``per = "weight"`` on a layer that
+    does not share is refused when the network is built.
+
     Type Args:
         GS: the global state type threaded through the network.
     """
@@ -213,6 +224,18 @@ class PruneConnPolicy[GS](Protocol):
             A scalar bool; True to tombstone the connection.
         """
         ...
+
+
+def prunes_per_weight(policy: object) -> bool:
+    """Whether a pruning policy removes a shared weight at all its uses.
+
+    Args:
+        policy: A `PruneConnPolicy`, or None.
+
+    Returns:
+        True when the policy declares ``per = "weight"``.
+    """
+    return getattr(policy, "per", "use") == "weight"
 
 
 @runtime_checkable

@@ -260,16 +260,21 @@ def _weights(
     # that is the fan of the weight array, as it is counted for a kernel.
     index = block.weight_index
     shape = block.shape if block.weight_shape is None else block.weight_shape
-    use = (
-        np.arange(block.src.size)
-        if index is None
-        else np.unique(index, return_index=True)[1]
-    )
-    fans = Fans(
-        shape,
-        in_degree[block.dst[use]].reshape(shape),
-        out_degree[block.src[use]].reshape(shape),
-    )
+    size = int(np.prod(shape, dtype=np.int64))
+    fan_in = np.ones(size, in_degree.dtype)
+    fan_out = np.ones(size, out_degree.dtype)
+    if index is not None:
+        # Of a weight's uses, the one whose destination has the most
+        # connections: where a window is cut by an edge, the whole window.
+        order = np.lexsort((-in_degree[block.dst], index))
+        use = order[np.unique(index[order], return_index=True)[1]]
+        fan_in[:], fan_out[:] = in_degree[block.dst[use]], out_degree[block.src[use]]
+    else:
+        # A pair the call left out (`where=`) has no weight: its fans stay 1,
+        # and what is drawn for it is not kept.
+        at = np.arange(size) if block.place is None else block.place
+        fan_in[at], fan_out[at] = in_degree[block.dst], out_degree[block.src]
+    fans = Fans(shape, fan_in.reshape(shape), fan_out.reshape(shape))
     initializer = px_init.lecun_normal() if block.init is None else block.init
     try:
         drawn = np.asarray(initializer(block_key, fans))
@@ -294,7 +299,8 @@ def _weights(
             f"the block's shape {shape}. An initializer of px.init is written "
             f"with its call, as in `px.init.zeros()`"
         )
-    return drawn.astype(np.float32).reshape(-1)
+    flat = drawn.astype(np.float32).reshape(-1)
+    return flat if index is not None or block.place is None else flat[block.place]
 
 
 def _spans[GS](

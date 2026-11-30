@@ -78,6 +78,10 @@ class ConnBlock:
             it was broadcast against the destination's. None for a block that
             was not written by `CreateConnections`.
         dst_ids: The same for the destination handle.
+        place: None for a block that has every pair its handles broadcast to.
+            Otherwise the call left some out (`where=`), and this is the place
+            of each connection it did create in row-major order over `shape`,
+            ascending: connection `k` is at `np.unravel_index(place[k], shape)`.
     """
 
     path: tuple[str, ...]
@@ -91,6 +95,7 @@ class ConnBlock:
     hint: Hint = Hint()
     src_ids: np.ndarray | None = None
     dst_ids: np.ndarray | None = None
+    place: np.ndarray | None = None
 
     def weight_of(self, k: np.ndarray) -> np.ndarray:
         """Give the weight each of some of the block's connections uses.
@@ -106,7 +111,9 @@ class ConnBlock:
         """
         if self.weight_shape is None:
             return np.asarray(k)
-        return weight_of(np.asarray(k), self.shape, self.weight_shape)
+        # A connection's weight follows from its place in the whole broadcast.
+        at = np.asarray(k) if self.place is None else self.place[np.asarray(k)]
+        return weight_of(at, self.shape, self.weight_shape)
 
     @property
     def weight_index(self) -> np.ndarray | None:
@@ -119,8 +126,7 @@ class ConnBlock:
         """
         if self.weight_shape is None:
             return None
-        every = np.arange(self.src.size)
-        return weight_of(every, self.shape, self.weight_shape).astype(np.int32)
+        return self.weight_of(np.arange(self.src.size)).astype(np.int32)
 
 
 def weight_of(

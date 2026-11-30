@@ -280,6 +280,7 @@ class CreateConnections(Module):
         dst: Units,
         *,
         weight_shape: tuple[int, ...] | None = None,
+        where: np.ndarray | None = None,
     ) -> None:
         """Create the connections.
 
@@ -291,14 +292,24 @@ class CreateConnections(Module):
                 shape the initializer draws. It broadcasts to the shape the
                 handles broadcast to, and each of its axes is as long as that
                 axis of the handles' shape, or 1 to share the weights along it.
+            where: None to connect every pair the handles broadcast to.
+                Otherwise an array of booleans that broadcasts to the handles'
+                shape: a pair where it is False is not created. The weights
+                still broadcast against the whole shape, so a connection uses
+                the weight of its place whether or not its neighbours exist.
+                This is how a window that reaches past the edge of its input
+                is written.
 
         Raises:
             TypeError: If `src` or `dst` is not a handle.
             BuildError: If the two handles come from different traces, the call
-                creates more connections than the layer's capacity, or
-                `weight_shape` is not a tuple of non-negative integers.
+                creates more connections than the layer's capacity,
+                `weight_shape` is not a tuple of non-negative integers, `where`
+                is not an array of booleans, `where` leaves a shared weight
+                with no connection, or `where` is given to a layer hinted
+                `plastax.Format.DENSE`.
             ShapeError: If the two handles do not broadcast against each other,
-                or `weight_shape` does not broadcast to their shape.
+                or `weight_shape` or `where` does not broadcast to their shape.
             ValueError: If the same source and destination are paired twice.
         """
         for end in (src, dst):
@@ -319,6 +330,29 @@ class CreateConnections(Module):
             ) from None
         sources = np.broadcast_to(src.ids, shape).reshape(-1)
         destinations = np.broadcast_to(dst.ids, shape).reshape(-1)
+        place: np.ndarray | None = None
+        if where is not None:
+            mask = np.asarray(where)
+            if mask.dtype != np.bool_:
+                raise BuildError(
+                    f"`where` says which pairs are created, as an array of "
+                    f"booleans; got an array of {mask.dtype}"
+                )
+            try:
+                kept = np.broadcast_to(mask, shape).reshape(-1)
+            except ValueError:
+                raise ShapeError(
+                    f"`where` of shape {mask.shape} does not broadcast to the "
+                    f"handles' shape {shape}"
+                ) from None
+            if self.hint.format is Format.DENSE:
+                raise BuildError(
+                    "a layer hinted px.Format.DENSE is run as one tensor product "
+                    "over every pair of its handles, so it cannot leave pairs out "
+                    "with `where`; leave the hint out"
+                )
+            place = np.flatnonzero(kept)
+            sources, destinations = sources[place], destinations[place]
 
         pair = sources.astype(np.int64) * record.num_units + destinations
         _, first, count = np.unique(pair, return_index=True, return_counts=True)
@@ -350,8 +384,21 @@ class CreateConnections(Module):
                 self.hint,
                 src.ids,
                 dst.ids,
+                place,
             )
         )
+        block = record.blocks[-1]
+        if block.weight_index is not None and block.weight_shape is not None:
+            size = int(np.prod(block.weight_shape, dtype=np.int64))
+            unused = np.setdiff1d(np.arange(size), block.weight_index)
+            if unused.size:
+                at = np.unravel_index(int(unused[0]), block.weight_shape)
+                raise BuildError(
+                    f"{_show(path)} shares weights of shape {block.weight_shape}, "
+                    f"and `where` leaves {unused.size} of them with no connection "
+                    f"(the first at {tuple(int(i) for i in at)}). Every weight a "
+                    f"layer has is used at least once when it is built"
+                )
 
 
 def _weight_shape(

@@ -14,9 +14,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
+
 from plastax.layers._module import BuildError, _show
-from plastax.layers._record import Record
+from plastax.layers._record import ConnBlock, Record
 from plastax.policies import INHERIT, ProposeAddConnPolicy, ScoreAddConnPolicy
+from plastax.state import UnitRun
+from plastax.views import LayerView
 
 PER_LAYER = "per_layer"
 """The proposer of a layer's rule: `propose(self, u, layer, j, g, rng)`."""
@@ -71,6 +75,49 @@ class _Problem:
     policy: str
     what: str
     advice: str
+
+
+def _population(ids: np.ndarray) -> UnitRun | tuple[int, ...]:
+    """One end of a layer: a run where its units are consecutive, or the ids."""
+    flat = np.unique(ids).astype(np.int64)
+    if flat.size and flat[-1] - flat[0] == flat.size - 1:
+        return UnitRun(int(flat[0]), (int(flat.size),))
+    return tuple(int(i) for i in flat)
+
+
+def layer_view(block: ConnBlock) -> LayerView:
+    """The population a layer's growth rule is shown: the two handles' units.
+
+    Args:
+        block: The layer's block of connections.
+
+    Returns:
+        A view of the units the layer was called with and the units it
+        returned. A block not written by `CreateConnections` keeps no handles,
+        and its view is of the units its connections join.
+    """
+    src = block.src if block.src_ids is None else block.src_ids
+    dst = block.dst if block.dst_ids is None else block.dst_ids
+    return LayerView(_population(src), _population(dst))
+
+
+def proposes_per_layer(rule: object) -> bool:
+    """Whether a rule can be called as a layer's `propose`.
+
+    Args:
+        rule: What a layer was given as `grow=`.
+
+    Returns:
+        True for a proposing rule whose proposer is the layer and whose
+        `propose` takes the five arguments, or any number of them.
+    """
+    if not isinstance(rule, ProposeAddConnPolicy) or isinstance(
+        rule, ScoreAddConnPolicy
+    ):
+        return False
+    if getattr(rule, "proposer", "per_unit") != PER_LAYER:
+        return False
+    return _positional(rule.propose) in (5, None)
 
 
 def _count(value: object) -> bool:

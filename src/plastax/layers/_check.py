@@ -37,11 +37,14 @@ from plastax._types import (
     UnitIdx,
     _Field,
 )
+from plastax.layers._growth import layer_view, proposes_per_layer
 from plastax.layers._module import _show
 from plastax.layers._policies import ConnPolicies, UnitPolicies
 from plastax.layers._record import Record
 from plastax.layers._resolve import PolicyTable
 from plastax.monoid import Monoid
+from plastax.policies import Proposal
+from plastax.rng import Rng
 from plastax.views import ConnView, ConnWrite, UnitView, UnitWrite
 
 if TYPE_CHECKING:
@@ -57,14 +60,16 @@ class Fault:
             `total`: an update's `contribution` and its own `combine` disagree.
             `write`: a policy writes a value its field cannot hold, or a field
             the element does not have. `field`: a field is written under
-            another field's name. `trace`: a policy could not be traced at all.
+            another field's name. `proposal`: a layer's growth rule proposes
+            something that is not a pair of units and a score. `trace`: a policy
+            could not be traced at all.
         where: The layer and the phase, as `middle.weight, backward`; `the
             network` for a policy no layer overrides.
         policy: The class and method at fault, as `DeepRUpdate.step`.
         message: What was given against what was expected, and what to do.
     """
 
-    kind: Literal["accumulator", "total", "write", "field", "trace"]
+    kind: Literal["accumulator", "total", "write", "field", "proposal", "trace"]
     where: str
     policy: str
     message: str
@@ -676,6 +681,96 @@ def _writes(tracer: _Tracer, record: Record, table: PolicyTable) -> list[Fault]:
     return faults
 
 
+def _describe_proposal(proposal: Any) -> Any:
+    """How a returned proposal is kept while the trace is open.
+
+    Args:
+        proposal: What `propose` returned.
+
+    Returns:
+        The three values as leaves, by name, or the class name of a value that
+        is not a `Proposal`.
+    """
+    if not isinstance(proposal, Proposal):
+        return type(proposal).__name__
+    return {name: _leaf(value) for name, value in proposal._asdict().items()}
+
+
+def _proposals(tracer: _Tracer, record: Record) -> list[Fault]:
+    """Check what each layer's growth rule proposes.
+
+    A rule a layer was given is called once, with a view of that layer's
+    sources and destinations. One that is not a layer's rule at all is left to
+    `check_layer_growth`, which says so by name.
+
+    Args:
+        tracer: The tracer, which holds the abstract columns.
+        record: The traced topology.
+
+    Returns:
+        A fault for a `propose` that could not be traced, that does not return
+        a `Proposal`, or whose proposal is not two unit indices and a score. A
+        rule used by several layers is checked once.
+    """
+    faults: list[Fault] = []
+    for block in record.blocks:
+        rule: Any = block.policies.grow
+        if not proposes_per_layer(rule):
+            continue
+        where = f"{_show(block.path)}, grow"
+        view = layer_view(block)
+
+        def call(u: UnitView, c: ConnView, g: Any, i: Any, x: Any) -> Any:
+            rng = Rng.for_site(0, i, 1, i.astype(np.uint32), i)
+            return rule.propose(u, view, i, g, rng)  # noqa: B023 - called at once
+
+        said, error, first = tracer.run(rule, "propose", call, _describe_proposal)
+        if not first:
+            continue
+        if error is not None:
+            faults.append(_untraced(where, rule, "propose", error))
+            continue
+        name = _named(rule, "propose")
+        if isinstance(said, str):
+            faults.append(
+                Fault(
+                    "proposal",
+                    where,
+                    name,
+                    f"returns  {said}\nexpected  a Proposal, as "
+                    f"`px.policies.Proposal(src=, dst=, score=)`",
+                )
+            )
+            continue
+        for end in ("src", "dst"):
+            leaf = said[end]
+            if leaf.shape != () or leaf.dtype.kind not in "iu":
+                faults.append(
+                    Fault(
+                        "proposal",
+                        where,
+                        name,
+                        f"proposes as `{end}`  {_say(leaf, 'value')} of {leaf.dtype}\n"
+                        f"expected  one unit index\n"
+                        f"`layer.source(k)` and `layer.random_source(rng)` give a "
+                        f"source of the layer; the same for a destination.",
+                    )
+                )
+        leaf = said["score"]
+        if leaf.shape != () or leaf.dtype.kind != "f":
+            faults.append(
+                Fault(
+                    "proposal",
+                    where,
+                    name,
+                    f"proposes as `score`  {_say(leaf, 'value')} of {leaf.dtype}\n"
+                    f"expected  one float\n"
+                    f"The score orders the proposals; -inf vetoes one.",
+                )
+            )
+    return faults
+
+
 def check(
     net: type[Network[Any]], record: Record, table: PolicyTable, globals_: Any = None
 ) -> list[Fault]:
@@ -683,7 +778,8 @@ def check(
 
     Each policy method is traced once with abstract values. A `map` is compared
     with the `combine` of the units that reduce it; every write is compared with
-    the field it is written to.
+    the field it is written to. A growth rule given to a layer is called with a
+    view of that layer, and its proposal has to be two units and a score.
 
     Args:
         net: The network class.
@@ -694,10 +790,12 @@ def check(
 
     Returns:
         The faults: the accumulator mismatches in the record's order, then the
-        writes. Empty when the policies are sound.
+        writes, then what the layers' growth rules propose. Empty when the
+        policies are sound.
     """
     tracer = _Tracer(net, record, globals_)
     return [
         *_accumulators(tracer, record, table),
         *_writes(tracer, record, table),
+        *_proposals(tracer, record),
     ]

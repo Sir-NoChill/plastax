@@ -126,7 +126,10 @@ def test_a_dense_layer_among_layers_on_rows(which: int) -> None:
 
     x = sample((3, 4))
 
-    np.testing.assert_allclose(outputs(net(DENSE), x), outputs(net(None), x), 1e-5)
+    # An output near zero differs by a few 1e-8 with the summation order.
+    np.testing.assert_allclose(
+        outputs(net(DENSE), x), outputs(net(None), x), rtol=1e-5, atol=1e-6
+    )
 
 
 def test_a_unit_fed_by_a_dense_block_and_by_rows_gets_both() -> None:

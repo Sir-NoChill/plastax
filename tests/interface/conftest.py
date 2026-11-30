@@ -7,8 +7,58 @@ import pytest
 HERE = pathlib.Path(__file__).resolve().parent
 
 
+# The test files of each feature under work, for `--smoke=<feature>`: a run short
+# enough to repeat after every change. Add a feature when work on it starts.
+SMOKE: dict[str, tuple[str, ...]] = {
+    "layer-growth": (
+        "test_layer_view.py",
+        "test_layer_growth_rules.py",
+        "test_layer_phases.py",
+        "test_layer_policies.py",
+        "test_layout.py",
+    ),
+    "dense": (
+        "test_dense_format.py",
+        "test_dense_record.py",
+        "test_hints.py",
+    ),
+    "shared-weights": (
+        "test_shared_weights.py",
+        "test_dense_record.py",
+        "test_primitives_record.py",
+    ),
+}
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Add `--smoke`, which runs the test files of the named features only."""
+    parser.addoption(
+        "--smoke",
+        default=None,
+        metavar="FEATURE[,FEATURE]",
+        help=f"run the interface tests of these features only: {', '.join(SMOKE)}",
+    )
+
+
+def _smoke_files(config: pytest.Config) -> set[str] | None:
+    """The file names `--smoke` selects, or None when it was not given."""
+    given = config.getoption("--smoke", default=None)
+    if given is None:
+        return None
+    features = [name.strip() for name in given.split(",") if name.strip()]
+    unknown = [name for name in features if name not in SMOKE]
+    if unknown or not features:
+        raise pytest.UsageError(
+            f"--smoke={given}: no feature named {', '.join(unknown) or '(none)'}. "
+            f"The features are {', '.join(SMOKE)}; they are listed in "
+            f"tests/interface/conftest.py."
+        )
+    return {file for name in features for file in SMOKE[name]}
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """Register the marker for tests of behaviour the design has not settled."""
+    _smoke_files(config)  # an unknown feature stops the run before collection
     config.addinivalue_line(
         "markers",
         "open_question(reason): tests behaviour the design document leaves undecided; "
@@ -23,11 +73,22 @@ def pytest_ignore_collect(
 
     The interface they test does not exist yet, so most of these files fail at import. A
     run of the rest of the suite (`pytest`, `pytest tests`) must not be stopped by that.
-    Remove this hook once the interface is in place.
+    Remove that part of this hook once the interface is in place. With `--smoke`, a
+    test file of no named feature is left out too.
     """
     root = config.invocation_params.dir
     for arg in config.args:
         named = (root / arg.split("::")[0]).resolve()
         if named == HERE or HERE in named.parents:
-            return None
-    return True
+            break
+    else:
+        return True
+    smoke = _smoke_files(config)
+    if (
+        smoke is not None
+        and collection_path.parent == HERE
+        and collection_path.name.startswith("test_")
+        and collection_path.name not in smoke
+    ):
+        return True
+    return None

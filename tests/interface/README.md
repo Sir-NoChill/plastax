@@ -23,6 +23,22 @@ uv run pytest tests/interface -q --continue-on-collection-errors
   stop it. The hook that does this is in `conftest.py` and is to be removed once the interface
   is in place.
 
+## Faster runs
+
+```bash
+uv run pytest tests/interface -q --smoke=layer-growth -n 8   # one feature, after a change
+uv run pytest tests/interface -q -n 8                        # all of them, at the end of a stage
+```
+
+- `--smoke=<feature>` runs the test files of that feature only; several features are
+  separated by commas. The features and their files are the `SMOKE` table in `conftest.py`:
+  add a feature there when work on it starts. A name that is not in the table stops the run.
+- `-n 8` runs the tests in 8 processes (pytest-xdist). A file that fails at collection is
+  then reported once by each process, so the count of errors is 8 times the serial one.
+- Measured 2026-11-30 on 20 cores, with a warm compilation cache: all of the interface
+  tests 44 s, 13 s with `-n 8` (12 and 16 processes are no faster); `layer-growth` 17 s, 8 s
+  with `-n 8`; one new test file alone 2 to 3 s.
+
 ## Layout
 
 | File | What it covers |

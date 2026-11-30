@@ -281,7 +281,8 @@ class Network[GS]:
         Raises:
             BuildError: if the class has no `topology` or no `input_shape`, if
                 the topology does not take exactly one handle, if the policies
-                have a fault (see `faults`), if a layer differs from the
+                have a fault (see `faults`), if a layer's growth rule says
+                something a layer cannot run, if a layer differs from the
                 network in a way the engine cannot run yet (growth of its
                 own), or if the globals
                 are not a pytree of numbers and arrays. Also whatever `trace`
@@ -290,6 +291,7 @@ class Network[GS]:
         """
         # Imported here: plastax.layers imports this module.
         from plastax.layers import BuildError, check, materialize, resolve
+        from plastax.layers._growth import check_layer_growth
 
         name = cls.__name__
         record = cls._trace()
@@ -333,6 +335,7 @@ class Network[GS]:
                 + "\n\n".join(str(fault) for fault in faults)
                 + f"\n\n`{name}.faults()` returns these as a list."
             )
+        check_layer_growth(name, record)
         _refuse_layer_policies(cls, table, record)
         _refuse_unbuilt_sharing(cls, table, record)
         return materialize(
@@ -1195,6 +1198,13 @@ def _validate_propose_rule(
             f"int >= 1; got {n!r}"
         )
     proposer = getattr(ac, "proposer", "per_unit")
+    if proposer == "per_layer":
+        raise TypeError(
+            f'{cls.__name__}.grow.conn.proposer is "per_layer", which proposes '
+            f"between one layer's sources and destinations. Give the rule to "
+            f"that layer, as `grow=px.policies.Grow(conn=...)`; the network's "
+            f"own rule proposes with one of {sorted(_PROPOSE_ARITY)}."
+        )
     if not isinstance(proposer, str) or proposer not in _PROPOSE_ARITY:
         raise TypeError(
             f"{cls.__name__}.grow.conn.proposer must be one of "

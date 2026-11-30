@@ -82,8 +82,11 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
   whose padding conventions it follows (`"valid"` by default, `"same"`, or
   pairs). A tap that falls outside the input is not created, which is an input
   padded with zeros. `shared=False` gives every tap a weight of its own. It is
-  one connection for every tap of every window, so it is slow at the size of an
-  image; running it as a native convolution is not built.
+  one connection for every tap of every window. With `hint=px.Hint(format=
+  px.Format.DENSE)` a shared `Conv` is run as one
+  `jax.lax.conv_general_dilated` and has no rows; its backward pass and its
+  update are that function's transposes. A `Conv` run so is not pruned or
+  grown yet.
 - `CreateConnections(src, dst, where=mask)`: pairs of the handles' broadcast
   that are not created. The weights still broadcast against the whole shape.
 - Pruning and growing a shared weight at all its uses. A `PruneConnPolicy` with

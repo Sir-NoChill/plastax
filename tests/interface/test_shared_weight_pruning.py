@@ -197,9 +197,10 @@ def test_a_network_wide_pruning_per_weight_needs_every_layer_to_share() -> None:
         prune=px.policies.Prune(conn=Heavier(0.1)),
     )
 
-    assert "the pruning of more/0/weight" in refusal(
-        net
-    ) or "does not share" in refusal(net)
+    message = refusal(net)
+
+    assert "(the pruning of more/0/weight)" in message
+    assert "does not share weights" in message
 
 
 def test_a_predicate_per_weight_takes_no_units() -> None:

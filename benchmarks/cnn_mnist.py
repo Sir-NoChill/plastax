@@ -2,12 +2,14 @@ r"""A small convolutional network on MNIST: time and accuracy.
 
 28x28x1 inputs, a 3x3 convolution with stride 2 and ReLU, a second one, and a
 dense head of 10 outputs; softmax cross-entropy on the batch mean and plain SGD.
-The convolutions share their kernels (`px.layers.Conv`, `shared=True`) and are
-stored as connection rows: one connection for every tap of every window, each
-naming the kernel entry it uses. The head is run as a tensor product
-(`px.Format.DENSE`) unless `--head rows`.
+The convolutions share their kernels (`px.layers.Conv`, `shared=True`). With
+`--conv rows` they are stored as connection rows: one connection for every tap
+of every window, each naming the kernel entry it uses. With `--conv dense` each
+is one `jax.lax.conv_general_dilated` and has no rows. The head is run as a
+tensor product (`px.Format.DENSE`) unless `--head rows`.
 
     python benchmarks/cnn_mnist.py
+    python benchmarks/cnn_mnist.py --conv dense              # native convolutions
     python benchmarks/cnn_mnist.py --prune 0.02 --regrow 8   # the kernels rewire
 
 With `--prune t` a kernel entry whose magnitude falls under `t` is removed at
@@ -42,6 +44,12 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=None, help="stop after this many")
     parser.add_argument("--lr", type=float, default=0.1)
     parser.add_argument("--head", choices=("dense", "rows"), default="dense")
+    parser.add_argument(
+        "--conv",
+        choices=("rows", "dense"),
+        default="rows",
+        help="rows: a connection for every tap; dense: one native convolution",
+    )
     parser.add_argument("--prune", type=float, default=None, help="|w| under this")
     parser.add_argument("--regrow", type=int, default=None, help="entries a step")
     parser.add_argument("--layout", default="auto", help="the batched layout of rows")
@@ -128,12 +136,15 @@ def main() -> None:
         **structure,
     }
     hint = px.Hint(format=px.Format.DENSE) if args.head == "dense" else None
+    # Run as `jax.lax.conv_general_dilated`, with no connection rows. A layer
+    # run so does not prune or grow yet.
+    conv_hint = px.Hint(format=px.Format.DENSE) if args.conv == "dense" else None
     c1, c2 = args.channels
 
     class Cnn(pxl.Module):
         def setup(self) -> None:
-            self.conv1 = pxl.Conv(c1, 3, stride=2, **conv)
-            self.conv2 = pxl.Conv(c2, 3, stride=2, **conv)
+            self.conv1 = pxl.Conv(c1, 3, stride=2, hint=conv_hint, **conv)
+            self.conv2 = pxl.Conv(c2, 3, stride=2, hint=conv_hint, **conv)
             self.head = pxl.Dense(10, hint=hint)
 
         def __call__(self, x: pxl.Units) -> pxl.Units:
@@ -178,14 +189,21 @@ def main() -> None:
     layout = static.layout
     assert layout is not None
     in_store = {record.blocks[k].path: span for k, span in store_spans(record).items()}
-    store = np.asarray(state.shared["weight"])
+    store = np.asarray(state.shared["weight"]) if state.shared else np.zeros(0)
+
+    dense_paths = {b.path: k for k, b in enumerate(static.dense)}
 
     def stored(layer: str, block: str, shape: tuple[int, ...]) -> np.ndarray:
+        if (layer, block) in dense_paths:
+            held = state.dense[dense_paths[(layer, block)]]["weight"]
+            return np.asarray(held).reshape(shape)
         first_weight, count = in_store[(layer, block)]
         return store[first_weight : first_weight + count].reshape(shape)
 
     def alive(layer: str, shape: tuple[int, ...]) -> np.ndarray:
         """Which kernel entries still have a live use."""
+        if (layer, "weight") in dense_paths:
+            return np.ones(shape, bool)  # a dense layer's entries are all there
         first_weight, count = in_store[(layer, "weight")]
         (run,) = layout.conn_runs[table.conn_paths.index((layer, "weight"))]
         bucket = state.conns[run.bucket]
@@ -245,6 +263,7 @@ def main() -> None:
         "device": str(jax.devices()[0]),
         "channels": [c1, c2],
         "head": args.head,
+        "conv": args.conv,
         "batch": args.batch,
         "steps": steps,
         "connections": connections,

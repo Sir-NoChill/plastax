@@ -87,7 +87,7 @@ These are design decisions already made. Violating one is a failed change
 | `_types.py` | `types` | Index NewTypes (`UnitIdx`/`ConnIdx`), `UnitField`/`ConnField` SoA-column descriptors, built-in columns (`FROM_ID`/`TO_ID`/`DEAD`/`WEIGHT`/`ACTIVATION`/`LEVEL`), `Propagation`, `ShardSpec`, `Format`, `Hint`. Dependency-graph **leaf** — no plastax imports, no JAX compute. |
 | `monoid.py` | `monoid` | `Monoid[Acc]` + `MonoidTree`; named `sum/prod/max/min` lowered to `segment_*`, `combine_pairwise`, `collective` (all-reduce). Arena-agnostic pure algebra. |
 | `state.py` | `state` | Two-tier state: `NetworkStatic` (hashable jit cache key) + `NetworkState[GS]` (mutable SoA pytree). `make_empty_state`, `live_conn_count`, `grow_bucket`. |
-| `views.py` | `views` | `UnitView`/`ConnView` (read, indexed by `(UnitField, UnitIdx)` / `(ConnField, ConnIdx)`) and `UnitWrite`/`ConnWrite` (write records). Deliberately **not** pytree-registered. |
+| `views.py` | `views` | `UnitView`/`ConnView` (read, indexed by `(UnitField, UnitIdx)` / `(ConnField, ConnIdx)`) and `UnitWrite`/`ConnWrite` (write records). `LayerView`: a layer's sources and destinations, static, for the layer's growth rule. Deliberately **not** pytree-registered. |
 | `network.py` | `network` | `Network` base class: the phase fields (`forward`, `backward`, `loss`, `update`, `optimizer`, `prune`, `grow`, `reset_global`), `__init_subclass__` validation, `Network.resolved()`. For a network with a `topology`: `build` and `init` (trace, resolve, check, refuse what the engine cannot run, materialize), `policy_table()` and `faults()`. The **declarative surface**. |
 | `policies/` | `policies` | The policy `Protocol`s, each ending in `Policy` (`ForwardConnPolicy`, `ForwardUnitPolicy`, `BackwardConnPolicy`, `BackwardUnitPolicy`, `UpdateConnPolicy` (a `contribution` per use of a weight, a `combine`, one `step`), `UpdateUnitPolicy`, `PruneConnPolicy`, `PruneUnitPolicy`, `AddUnitPolicy`, `ScoreAddConnPolicy`, `ProposeAddConnPolicy`, `LossPolicy`, `ResetGlobalPolicy`, `BatchReductionPolicy`) + `predicate_add_conn`, and the phase pairs (`Forward`, `Backward`, `Update`, `Prune`, `Grow`). Reachable only as `px.policies.*`. |
 | `sweep.py` | `sweep` | Primitive gather → vmapped map → `segment_reduce` → masked apply, one bucket at a time; conn-update sweeps (`build_conn_update`: a `contribution` for every connection, `reduce_over_uses`, one `step` per weight). The low-level engine. |
@@ -103,7 +103,7 @@ These are design decisions already made. Violating one is a failed change
 | `optim/` | `optim` | Optimizer *bundles*: `sgd`, `momentum`, `adam`, `adamw`, `rmsprop`. Each = `conn_fields` and `unit_fields` (`opt/…` columns) + `update()`, an `Update` pair whose `conn` half is a `step` over the shared `GradientContribution(grad, input)`. |
 | `inspect.py` | `inspect` | Reading state back out of a built network, host-side, numpy in and out: `connections` (`.src`/`.dst`/`.field`), `unit_field`, `unit_ids`, `sources`, `destinations`, `num_units`, `num_connections`. Takes a `Driver`, a `(static, state)` pair or a bare `NetworkState`. |
 
-**Public API stability boundary** = `src/plastax/__init__.py`'s `__all__` (43
+**Public API stability boundary** = `src/plastax/__init__.py`'s `__all__` (44
 names). Breaking any of them is a `type(scope)!:` change with a
 `BREAKING CHANGE:` footer and a changelog entry (`docs/changelog.md`).
 Names reachable only via submodule import (`plastax.topo.*`, `plastax.shard.*`,

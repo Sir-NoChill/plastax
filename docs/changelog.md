@@ -70,6 +70,10 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 
 ### Added
 
+- `px.LayerView`: a layer's population as its growth rule will see it,
+  `num_sources`, `num_destinations`, `source(k)`, `destination(k)`,
+  `random_source(rng)` and `random_destination(rng)`. Nothing is given one
+  yet: growth that belongs to one layer is not run.
 - Shared weights. `layers.Dense(features, shared=True)` uses one weight for each
   pair of a destination feature and a source at every position along the
   leading axes, and one bias for each feature; `CreateConnections` takes

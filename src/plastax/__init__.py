@@ -31,7 +31,7 @@ from plastax.phases import (
 )
 from plastax.state import NetworkState, NetworkStatic, make_empty_state
 from plastax.step import StepResult, make_step
-from plastax.views import ConnView, ConnWrite, UnitView, UnitWrite
+from plastax.views import ConnView, ConnWrite, LayerView, UnitView, UnitWrite
 
 __all__ = [
     "ACTIVATION",
@@ -46,6 +46,7 @@ __all__ = [
     "Format",
     "Hint",
     "LEVEL",
+    "LayerView",
     "Network",
     "NetworkBuilder",
     "NetworkState",

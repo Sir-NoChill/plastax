@@ -49,6 +49,7 @@ from plastax.policies import (
     Reduction,
     ScoreAddConnPolicy,
 )
+from plastax.policies._conn import prunes_per_weight
 from plastax.state import (
     Columns,
     DenseBlock,
@@ -877,6 +878,93 @@ def _weight_of_live(bucket: Columns, span: Span, num_shared: int) -> jax.Array:
     index = cut(bucket[WEIGHT_INDEX.name], span)
     dead = cut(bucket[DEAD.name], span)
     return jnp.where(dead | (index >= num_shared), num_shared, index)
+
+
+def first_live_use(
+    conns: tuple[Columns, ...], runs: list[_Run], num_shared: int
+) -> tuple[Int32[Array, " num_shared"], list[int]]:
+    """The lowest live use of every shared weight, among some runs.
+
+    Args:
+        conns: the buckets.
+        runs: the runs to look in.
+        num_shared: how many shared weights there are.
+
+    Returns:
+        For each weight, the place of its lowest live use (lowest bucket, then
+        lowest slot), counted through the buckets in order, or the largest
+        int32 for a weight with no live use in the runs; and each bucket's
+        offset in that count.
+    """
+    capacities = [bucket[DEAD.name].shape[0] for bucket in conns]
+    offsets = [sum(capacities[:index]) for index in range(len(conns))]
+    first = jnp.full((num_shared,), jnp.iinfo(jnp.int32).max, jnp.int32)
+    for index, span in runs:
+        weight = _weight_of_live(conns[index], span, num_shared)
+        place = jnp.arange(*span, dtype=jnp.int32) + jnp.int32(offsets[index])
+        first = jnp.minimum(
+            first, jax.ops.segment_min(place, weight, num_segments=num_shared)
+        )
+    return first, offsets
+
+
+def prune_weights[GS](
+    policy: Any,
+    conns: tuple[Columns, ...],
+    shared: Columns,
+    g: GS,
+    runs: list[_Run],
+) -> tuple[Columns, ...]:
+    """Remove each shared weight a per-weight pruning holds for, at all its uses.
+
+    The predicate is evaluated for every use and the answer of a weight's
+    lowest live use is the weight's: a predicate that reads only the weight's
+    fields gives the same answer at every use, and one that does not is still
+    given one answer per weight. Every live use of a weight it holds for is
+    tombstoned. The store is not written: a weight is alive when one of its
+    uses is.
+
+    Type Args:
+        GS: the user's global-state pytree, opaque to the framework.
+
+    Args:
+        policy: the pruning policy, with `predicate(c, cid, g)`.
+        conns: the buckets.
+        shared: the store of shared weights.
+        g: the globals.
+        runs: the runs the policy covers.
+
+    Returns:
+        The buckets, with the uses of every removed weight dead.
+    """
+    num_shared = next(iter(shared.values())).shape[0]
+    first, offsets = first_live_use(conns, runs, num_shared)
+    removed = jnp.zeros((num_shared,), jnp.bool_)
+    for index, span in runs:
+        c_view = ConnView(conns[index], shared)
+
+        def one(cid: jax.Array, c: Any = c_view) -> jax.Array:
+            return jnp.asarray(policy.predicate(c, ConnIdx(cid), g), jnp.bool_)
+
+        cids = jnp.arange(*span, dtype=jnp.int32)
+        said = jax.vmap(one)(cids)
+        weight = _weight_of_live(conns[index], span, num_shared)
+        place = cids + jnp.int32(offsets[index])
+        is_first = (weight < num_shared) & (
+            place == first.at[weight].get(mode="fill", fill_value=-1)
+        )
+        removed = removed.at[jnp.where(is_first, weight, num_shared)].set(
+            said, mode="drop"
+        )
+    new_conns = list(conns)
+    for index, span in runs:
+        weight = _weight_of_live(conns[index], span, num_shared)
+        gone = removed.at[weight].get(mode="fill", fill_value=False)
+        bucket: Columns = dict(new_conns[index])
+        dead = bucket[DEAD.name]
+        bucket[DEAD.name] = put(dead, span, cut(dead, span) | gone)
+        new_conns[index] = bucket
+    return tuple(new_conns)
 
 
 def reduce_uses_by_weight(
@@ -2322,6 +2410,9 @@ def build_prune_conn_phase[GS](
     predicate runs over those layers' runs of slots and no other connection
     is tested.
 
+    A policy that declares `per = "weight"` removes a shared weight at all its
+    uses (`prune_weights`); it is run after the policies that test each use.
+
     Type Args:
         GS: the user's global-state pytree, opaque to the framework.
 
@@ -2349,9 +2440,12 @@ def build_prune_conn_phase[GS](
             c_view = ConnView(bucket_conns, _store(state))
             dead = bucket_conns[DEAD.name]
             tested = False
-            # Each policy tests its own runs of the bucket.
+            # Each policy tests its own runs of the bucket. One that removes
+            # whole weights is run below, over all the buckets at once.
             for scope in scopes:
                 pc = scope.policy
+                if prunes_per_weight(pc):
+                    continue
 
                 def per_conn(cid: jax.Array, pc: Any = pc) -> jax.Array:
                     return jnp.asarray(pc.predicate(u_view, c_view, ConnIdx(cid), g))
@@ -2370,6 +2464,19 @@ def build_prune_conn_phase[GS](
         new_conns = tuple(
             prune_bucket(bucket, index) for index, bucket in enumerate(state.conns)
         )
+        store = _store(state)
+        for scope in scopes:
+            if not prunes_per_weight(scope.policy):
+                continue
+            # Checked when the network is built: every layer it is given to
+            # shares its weights, so there is a store.
+            assert store is not None
+            runs = [
+                (index, span)
+                for index, bucket in enumerate(new_conns)
+                for span in _bucket_spans(scope.spans, index, bucket)
+            ]
+            new_conns = prune_weights(scope.policy, new_conns, store, g, runs)
         return dataclasses.replace(state, conns=new_conns), jnp.float32(0.0)
 
     return prune_conn_phase
@@ -2561,6 +2668,9 @@ def plan_prune_fusion[GS](
     pc = net.resolved().prune_conn
     if pc is None:
         return PruneFusionPlan(False, "no prune_conn")
+    if prunes_per_weight(pc):
+        # Its predicate is asked once per weight, not once per row of a sweep.
+        return PruneFusionPlan(False, "the pruning removes whole shared weights")
     if net.resolved().prune_unit is not None:
         # The fused forward's tombstones replace the dead masks at the
         # prune_conn slot, which would revive the edges prune_unit killed.

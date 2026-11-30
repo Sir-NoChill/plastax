@@ -1,8 +1,10 @@
 """Connection growth that belongs to one layer.
 
 A layer given a growth rule (`grow=` with a `ProposeAddConnPolicy` whose
-proposer is `"per_layer"`) grows connections from its own sources to its own
-destinations, into the free slots of its own run. Each such layer is one
+proposer is `"per_layer"`, or with a `ScoreAddConnPolicy`) grows connections
+from its own sources to its own destinations, into the free slots of its own
+run. A rule that proposes is asked for pairs; a rule that scores is given
+every pair of the layer's two ends. Each such layer is one
 scope (`plastax.layers._scope.GrowScope`); the phase built here runs them one
 after another. Their runs are disjoint, so no layer sees another's growth.
 
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import dataclasses
 import zlib
+from collections.abc import Callable
 from typing import Any
 
 import jax
@@ -22,6 +25,7 @@ import jax.numpy as jnp
 from jaxtyping import Array, Bool, Float, Int32
 
 from plastax._types import UnitIdx
+from plastax.layers._growth import default_selection
 from plastax.layers._scope import GrowScope
 from plastax.network import Network
 from plastax.phases import (
@@ -37,6 +41,7 @@ from plastax.phases import (
     select,
     xla_claim,
 )
+from plastax.policies import ProposeAddConnPolicy
 from plastax.state import (
     Columns,
     NetworkState,
@@ -120,24 +125,42 @@ def _grow_scope[GS](
     """
     rule = scope.policy
     num_units = static.num_units
-    number = int(rule.proposals_per_proposer)
     u_view = UnitView(state.units)
     g = state.globals_
     view = LayerView(scope.sources, scope.destinations)
-    key = jnp.uint32(proposer_key(scope.path))
+    if isinstance(rule, ProposeAddConnPolicy):
+        number = int(rule.proposals_per_proposer)
+        key = jnp.uint32(proposer_key(scope.path))
+        # The protocol types the per-unit `propose`; a layer's takes the view.
+        propose: Callable[..., Any] = rule.propose
 
-    def propose_one(j: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
-        rng = _propose_rngs(static.seed, state.step, key, j)
-        src_, dst_, score_ = rule.propose(u_view, view, j, g, rng)
-        return (
-            jnp.asarray(src_, jnp.int32),
-            jnp.asarray(dst_, jnp.int32),
-            jnp.asarray(score_, jnp.float32),
+        def propose_one(j: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
+            rng = _propose_rngs(static.seed, state.step, key, j)
+            src_, dst_, score_ = propose(u_view, view, j, g, rng)
+            return (
+                jnp.asarray(src_, jnp.int32),
+                jnp.asarray(dst_, jnp.int32),
+                jnp.asarray(score_, jnp.float32),
+            )
+
+        src, dst, score, ok = _clamp_proposals(
+            *jax.vmap(propose_one)(jnp.arange(number, dtype=jnp.int32)), num_units
         )
+    else:
+        # A rule that scores: every pair of the layer's two ends, the sources
+        # in ascending order and, for each, the destinations in ascending
+        # order. Built here, inside the traced phase, and never held by it.
+        number = view.num_sources * view.num_destinations
+        pair = jnp.arange(number, dtype=jnp.int32)
+        src = jax.vmap(view.source)(pair // view.num_destinations)
+        dst = jax.vmap(view.destination)(pair % view.num_destinations)
 
-    src, dst, score, ok = _clamp_proposals(
-        *jax.vmap(propose_one)(jnp.arange(number, dtype=jnp.int32)), num_units
-    )
+        def score_one(s: jax.Array, d: jax.Array) -> jax.Array:
+            scored = rule.score(u_view, UnitIdx(s), UnitIdx(d), g)
+            return jnp.asarray(scored, jnp.float32)
+
+        score = jax.vmap(score_one)(src, dst)
+        ok = jnp.ones((number,), jnp.bool_)
     # A layer connects its own sources to its own destinations. That takes
     # the place of the network rule's window by level.
     ok = ok & member(scope.sources, src) & member(scope.destinations, dst)
@@ -153,7 +176,7 @@ def _grow_scope[GS](
     if bool(getattr(rule, "dedupe_step", False)):
         scores = dedupe_step(scores, src, dst)
 
-    selection = str(getattr(rule, "selection", "all"))
+    selection = str(getattr(rule, "selection", default_selection(rule)))
     cap = getattr(rule, "max_new_per_step", None)
     # "top_k" takes its number from the cap, which such a rule must have.
     k = min(int(cap), number) if selection == "top_k" and cap is not None else number
@@ -191,7 +214,8 @@ def build_layer_growth_phase[GS](
     """Build the phase that grows connections inside each layer that has a rule.
 
     For each growth scope in turn: the layer's `propose` is called
-    `proposals_per_proposer` times with a view of the layer; a proposal
+    `proposals_per_proposer` times with a view of the layer, or its `score` for
+    every pair of the layer's sources and destinations; a candidate
     outside the layer's two ends, with an end that is not a live unit, or (with
     `dedupe_live`) equal to a connection the layer has is vetoed; the rest are
     ordered by score, and as many as the layer's run has free slots are

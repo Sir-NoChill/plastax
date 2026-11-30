@@ -72,8 +72,19 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 
 - `px.LayerView`: a layer's population as its growth rule will see it,
   `num_sources`, `num_destinations`, `source(k)`, `destination(k)`,
-  `random_source(rng)` and `random_destination(rng)`. Nothing is given one
-  yet: growth that belongs to one layer is not run.
+  `random_source(rng)` and `random_destination(rng)`.
+- Connection growth that belongs to one layer. A layer given
+  `grow=px.policies.Grow(conn=rule)`, with a `ProposeAddConnPolicy` whose
+  `proposer` is `"per_layer"` and whose `on_overflow` is `"drop"`, grows
+  connections from its own sources to its own destinations into the free slots
+  of its own run: `propose(u, layer, j, g, rng)` is given a `px.LayerView`.
+  With `capacity=px.Capacity.INITIAL` the layer keeps at most the connections
+  it started with, so pruning and growth together rewire it; a number as
+  capacity lets it grow up to that. What does not fit is dropped and no
+  overflow is flagged. The layout, the levels and every other layer are
+  unchanged. Not run yet: a scoring rule on a layer, a layer with sources on
+  several levels, growth in a layer that shares weights or is hinted `DENSE`,
+  and a network's own growth beside its layers'.
 - Shared weights. `layers.Dense(features, shared=True)` uses one weight for each
   pair of a destination feature and a source at every position along the
   leading axes, and one bias for each feature; `CreateConnections` takes

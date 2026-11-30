@@ -77,14 +77,6 @@ class _Problem:
     advice: str
 
 
-def _population(ids: np.ndarray) -> UnitRun | tuple[int, ...]:
-    """One end of a layer: a run where its units are consecutive, or the ids."""
-    flat = np.unique(ids).astype(np.int64)
-    if flat.size and flat[-1] - flat[0] == flat.size - 1:
-        return UnitRun(int(flat[0]), (int(flat.size),))
-    return tuple(int(i) for i in flat)
-
-
 def layer_view(block: ConnBlock) -> LayerView:
     """The population a layer's growth rule is shown: the two handles' units.
 
@@ -96,9 +88,108 @@ def layer_view(block: ConnBlock) -> LayerView:
         returned. A block not written by `CreateConnections` keeps no handles,
         and its view is of the units its connections join.
     """
+    src, dst = ends(block)
+    return LayerView(population(src), population(dst))
+
+
+def population(ids: np.ndarray) -> UnitRun | tuple[int, ...]:
+    """One end of a layer: a run where its units are consecutive, or the ids.
+
+    Args:
+        ids: The unit ids of a handle, in any shape and order.
+
+    Returns:
+        The distinct ids as one run, or in ascending order.
+    """
+    flat = np.unique(ids).astype(np.int64)
+    if flat.size and flat[-1] - flat[0] == flat.size - 1:
+        return UnitRun(int(flat[0]), (int(flat.size),))
+    return tuple(int(i) for i in flat)
+
+
+def growing(record: Record) -> list[tuple[int, ConnBlock]]:
+    """The blocks of a record that were given a growth rule of their own.
+
+    Args:
+        record: The traced topology.
+
+    Returns:
+        Each such block with its position among the record's blocks.
+    """
+    return [
+        (k, block)
+        for k, block in enumerate(record.blocks)
+        if block.policies.grow is not INHERIT and block.policies.grow is not None
+    ]
+
+
+def ends(block: ConnBlock) -> tuple[np.ndarray, np.ndarray]:
+    """The units a layer may connect: those of its two handles.
+
+    Args:
+        block: The layer's block of connections.
+
+    Returns:
+        The distinct source ids and the distinct destination ids. A block not
+        written by `CreateConnections` keeps no handles, and has the units its
+        connections join.
+    """
     src = block.src if block.src_ids is None else block.src_ids
     dst = block.dst if block.dst_ids is None else block.dst_ids
-    return LayerView(_population(src), _population(dst))
+    return np.unique(src), np.unique(dst)
+
+
+def check_growing_levels(record: Record, levels: np.ndarray | None) -> None:
+    """Refuse a growing layer whose connections could not stay in one run.
+
+    A connection is stored by the level of its source, and a layer that grows
+    has one run of slots. So its sources are on one level, and each of its
+    destinations is deeper, which also means no connection it creates changes
+    the order the units are computed in.
+
+    Args:
+        record: The traced topology.
+        levels: The level of every unit, or None where there are no levels to
+            keep (pipeline propagation).
+
+    Raises:
+        BuildError: If a layer given a growth rule has no connections, has
+            sources on several levels, or has a destination that is not deeper
+            than its sources.
+    """
+    for _, block in growing(record):
+        rule = type(block.policies.grow).__name__
+        what = f"{_show(block.path)} grows connections ({rule})"
+        if block.src.size == 0:
+            raise BuildError(
+                f"{what} and starts with none, so it has no slots to grow into "
+                f"and no level to keep them on. Give the layer connections to "
+                f"start from"
+            )
+        if levels is None:
+            continue
+        src, dst = ends(block)
+        on = np.unique(levels[src])
+        if on.size > 1:
+            raise BuildError(
+                f"{what}, and its sources are on {on.size} levels "
+                f"({', '.join(str(int(level)) for level in on)}). A connection "
+                f"it creates is stored by its source's level, and a layer that "
+                f"grows has one run of slots. Give each level's sources a layer "
+                f"of its own"
+            )
+        shallow = dst[levels[dst] <= on[0]]
+        if shallow.size:
+            unit = int(shallow[0])
+            raise BuildError(
+                f"{what}, and {shallow.size} of its destinations are not on a "
+                f"deeper level than its sources: unit {unit} is on level "
+                f"{int(levels[unit])} and the sources are on level {int(on[0])}. "
+                f"A connection it creates there would change the order the "
+                f"units are computed in. A unit no connection leads into is on "
+                f"level 0: give those destinations connections from the layer's "
+                f"sources to start from, or leave them out of the layer"
+            )
 
 
 def proposes_per_layer(rule: object) -> bool:

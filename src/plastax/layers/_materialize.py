@@ -40,6 +40,7 @@ from plastax._types import (
 )
 from plastax.builder import BlockSpan, NetworkBuilder
 from plastax.init import Fans
+from plastax.layers._growth import check_growing_levels, growing
 from plastax.layers._module import BuildError, _show
 from plastax.layers._record import ConnBlock, Record
 from plastax.layers._resolve import resolve
@@ -369,6 +370,37 @@ def _spans[GS](
         )
         for block in record.blocks
     ]
+
+
+def _check_growth[GS](
+    record: Record, net: type[Network[GS]], src: np.ndarray, dst: np.ndarray
+) -> None:
+    """Refuse a layer that grows connections and could not keep them in one run.
+
+    Args:
+        record: The record.
+        net: The network class.
+        src: The source of every connection, block after block.
+        dst: The destination of every connection, block after block.
+
+    Raises:
+        BuildError: What `check_growing_levels` raises.
+    """
+    if not growing(record):
+        return
+    if net.propagation is Propagation.PIPELINE:
+        # One bucket, and no order between the units to keep.
+        check_growing_levels(record, None)
+        return
+    levels = topo.initial_levels(
+        record.num_units,
+        np.stack([src, dst], axis=1),
+        allow_cycles=False,
+        input_ids=tuple(
+            int(i) for ids in record.inputs.values() for i in ids.reshape(-1)
+        ),
+    )
+    check_growing_levels(record, levels)
 
 
 def _is_dense(block: ConnBlock) -> bool:
@@ -702,7 +734,9 @@ def materialize[GS](
             network grows connections of its own, the layer has no connections, or
             its sources are on several levels. Also if a layer is hinted
             `plastax.Format.DENSE` and cannot be run so (see `_check_dense`), or
-            its sources are on several levels.
+            its sources are on several levels. Also if a layer given a growth
+            rule has no connections, sources on several levels, or a destination
+            that is not on a deeper level than its sources.
     """
     _check_dense(record, net)
     if record.blocks:
@@ -712,6 +746,7 @@ def materialize[GS](
         src = dst = np.zeros(0, np.int32)
     _check(record, src, dst, check_cycle)
     spans = _spans(record, net, src, dst)
+    _check_growth(record, net, src, dst)
     # A block hinted DENSE is given to the builder with no connections: it has
     # no rows, and keeps its place among the blocks of the layout.
     dense = [_is_dense(block) for block in record.blocks]

@@ -8,6 +8,9 @@ every pair of the layer's two ends. Each such layer is one
 scope (`plastax.layers._scope.GrowScope`); the phase built here runs them one
 after another. Their runs are disjoint, so no layer sees another's growth.
 
+A layer that shares weights grows weights instead: a weight with no live use is
+brought back at every use of it, and its fields in the store start again.
+
 Nothing a layer grows leaves its run, so the layout does not change, no level
 changes and no resort is asked for. Candidates that do not fit in the run's
 free slots are dropped; the state's `overflow` is not raised.
@@ -22,10 +25,11 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jaxtyping import Array, Bool, Float, Int32
 
-from plastax._types import UnitIdx
-from plastax.layers._growth import default_selection
+from plastax._types import DEAD, WEIGHT_INDEX, ConnIdx, UnitIdx
+from plastax.layers._growth import default_selection, proposes_weights
 from plastax.layers._scope import GrowScope
 from plastax.network import Network
 from plastax.phases import (
@@ -51,7 +55,7 @@ from plastax.state import (
     live_unit_mask,
     put,
 )
-from plastax.views import LayerView, UnitView
+from plastax.views import ConnView, LayerView, UnitView
 
 
 def proposer_key(path: tuple[str, ...]) -> int:
@@ -208,6 +212,113 @@ def _grow_scope[GS](
     return grown_run, committed
 
 
+def _grow_weights[GS](
+    scope: GrowScope,
+    static: NetworkStatic,
+    state: NetworkState[GS],
+    run: Columns,
+    store: Columns,
+) -> tuple[Columns, Columns, Int32[Array, ""]]:
+    """Grow shared weights of one layer back, each at every use of it.
+
+    A weight is free when none of its uses is live. The rule proposes weights
+    of the layer; the best free ones are grown: every row of the layer's run
+    that names one becomes live again, and the weight's fields in the store
+    are written, `init`'s where it writes and the default everywhere else, so
+    that an optimizer's moments start again.
+
+    Args:
+        scope: The layer's rule, run and weights.
+        static: Static network configuration.
+        state: The state, for the units, the globals and the step counter.
+        run: The connection columns of the layer's run of slots.
+        store: The store of shared weights.
+
+    Returns:
+        The run's columns and the store, with the grown weights written, and
+        how many weights were grown.
+    """
+    rule = scope.policy
+    assert scope.weights is not None  # a rule that proposes weights has them
+    first, count = scope.weights
+    number = int(rule.proposals_per_proposer)
+    u_view = UnitView(state.units)
+    g = state.globals_
+    view = LayerView(scope.sources, scope.destinations, scope.weights)
+    key = jnp.uint32(proposer_key(scope.path))
+    propose: Callable[..., Any] = rule.propose
+
+    def propose_one(j: jax.Array) -> tuple[jax.Array, jax.Array]:
+        rng = _propose_rngs(static.seed, state.step, key, j)
+        weight_, score_ = propose(u_view, view, j, g, rng)
+        return jnp.asarray(weight_, jnp.int32), jnp.asarray(score_, jnp.float32)
+
+    weight, score = jax.vmap(propose_one)(jnp.arange(number, dtype=jnp.int32))
+    # Counted from the layer's first weight; one that is not the layer's is
+    # vetoed, and read as the first so that every gather stays in bounds.
+    local = weight - jnp.int32(first)
+    ok = (local >= 0) & (local < count)
+    local = jnp.where(ok, local, jnp.int32(0))
+
+    # Which weight each row of the run names, live or not: a pruned use keeps
+    # its row, since nothing claims a slot in a shared layer's run.
+    named = run[WEIGHT_INDEX.name] - jnp.int32(first)
+    mine = (named >= 0) & (named < count)
+    segment = jnp.where(mine, named, jnp.int32(count))
+    live_uses = jax.ops.segment_sum(
+        (mine & ~run[DEAD.name]).astype(jnp.int32), segment, num_segments=count
+    )
+    ok = ok & (live_uses[local] == 0)  # only a free weight is grown
+    scores = jnp.where(ok, score, jnp.float32(-jnp.inf))
+    if bool(getattr(rule, "dedupe_step", True)):
+        # The same weight proposed twice in a step is one weight to grow.
+        scores = dedupe_step(scores, local, local)
+
+    selection = str(getattr(rule, "selection", default_selection(rule)))
+    cap = getattr(rule, "max_new_per_step", None)
+    k = min(int(cap), number) if selection == "top_k" and cap is not None else number
+    top = select(scores, local, local, k, id_bound=count)
+    chosen = local[top]
+    growable = ok[top] & jnp.isfinite(scores[top])
+    if selection == "threshold":
+        threshold = jnp.asarray(rule.threshold(g), jnp.float32)
+        growable = growable & (scores[top] >= threshold)
+    if cap is not None:
+        rank = jnp.cumsum(growable.astype(jnp.int32)) - 1
+        growable = growable & (rank < jnp.int32(cap))
+
+    # `init` is asked at one row that names the weight; the view reads the
+    # weight's fields through it.
+    slots = jnp.arange(run[DEAD.name].shape[0], dtype=jnp.int32)
+    a_use = jax.ops.segment_min(slots, segment, num_segments=count)
+    c_view = ConnView(run, store)
+
+    def init_one(cid: jax.Array) -> dict[str, jax.Array]:
+        return dict(rule.init(c_view, ConnIdx(cid), g).fields)
+
+    written = jax.vmap(init_one)(a_use[chosen])
+    place = jnp.where(growable, chosen + jnp.int32(first), jnp.int32(static.num_shared))
+    defaults = {spec.name: spec for spec in static.conn_fields}
+    new_store = dict(store)
+    for name, column in store.items():
+        value = (
+            written[name].astype(column.dtype)
+            if name in written
+            else jnp.full((k,), np.asarray(defaults[name].default), column.dtype)
+        )
+        new_store[name] = column.at[place].set(value, mode="drop")
+
+    grown = (
+        jnp.zeros((count,), jnp.bool_)
+        .at[jnp.where(growable, chosen, jnp.int32(count))]
+        .set(True, mode="drop")
+    )
+    revived = mine & grown.at[segment].get(mode="fill", fill_value=False)
+    new_run: Columns = dict(run)
+    new_run[DEAD.name] = run[DEAD.name] & ~revived
+    return new_run, new_store, jnp.sum(growable, dtype=jnp.int32)
+
+
 def build_layer_growth_phase[GS](
     net: type[Network[GS]], static: NetworkStatic
 ) -> Phase[GS]:
@@ -241,6 +352,7 @@ def build_layer_growth_phase[GS](
     ) -> tuple[NetworkState[GS], Float[Array, ""]]:
         del inputs
         conns = list(state.conns)
+        store: Columns = dict(state.shared)
         total = jnp.int32(0)
         for scope in scopes:
             span = (scope.run.start, scope.run.stop)
@@ -250,27 +362,36 @@ def build_layer_growth_phase[GS](
                 getattr(scope.policy, "trigger", "every_step") == "every_step"
                 and interval == 1
             )
+
+            # Bound per iteration: each branch is traced inside this loop.
+            def grow(
+                held: tuple[Columns, Columns], scope: GrowScope = scope
+            ) -> tuple[Columns, Columns, Int32[Array, ""]]:
+                columns, weights = held
+                if proposes_weights(scope.policy):
+                    return _grow_weights(scope, static, state, columns, weights)
+                grown, count = _grow_scope(scope, static, state, columns)
+                return grown, weights, count
+
+            def skip(
+                held: tuple[Columns, Columns],
+            ) -> tuple[Columns, Columns, Int32[Array, ""]]:
+                return held[0], held[1], jnp.int32(0)
+
             if always:
-                grown_run, committed = _grow_scope(scope, static, state, run)
+                grown_run, store, committed = grow((run, store))
             else:
-                # Bound per iteration: each branch is traced inside this loop.
-                def grow(
-                    columns: Columns, scope: GrowScope = scope
-                ) -> tuple[Columns, Int32[Array, ""]]:
-                    return _grow_scope(scope, static, state, columns)
-
-                def skip(columns: Columns) -> tuple[Columns, Int32[Array, ""]]:
-                    return columns, jnp.int32(0)
-
-                grown_run, committed = jax.lax.cond(
-                    _fires(scope.policy, interval, state), grow, skip, run
+                grown_run, store, committed = jax.lax.cond(
+                    _fires(scope.policy, interval, state), grow, skip, (run, store)
                 )
             conns[scope.run.bucket] = {
                 name: put(column, span, grown_run[name])
                 for name, column in bucket.items()
             }
             total = total + committed
-        new_state = dataclasses.replace(state, conns=tuple(conns), grown=total)
+        new_state = dataclasses.replace(
+            state, conns=tuple(conns), shared=store, grown=total
+        )
         return new_state, jnp.float32(0.0)
 
     return layer_growth_phase

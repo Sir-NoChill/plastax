@@ -21,7 +21,7 @@ import jax
 import numpy as np
 
 from plastax._types import Format
-from plastax.layers._growth import ends, growing, population
+from plastax.layers._growth import ends, growing, population, store_spans
 from plastax.layers._module import BuildError, _show
 from plastax.layers._record import Record
 from plastax.layers._resolve import PolicyTable, _same, resolve
@@ -186,6 +186,10 @@ class GrowScope:
             handle the layer was called with.
         destinations: The units one may end at: those of the handle the layer
             returned.
+        weights: For a layer that shares weights, the place of its first
+            weight in the store of shared weights and how many it has. Its
+            rule grows weights, at every use. None for a layer that shares
+            none.
     """
 
     policy: Any
@@ -193,6 +197,7 @@ class GrowScope:
     run: Run
     sources: UnitRun | tuple[int, ...]
     destinations: UnitRun | tuple[int, ...]
+    weights: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -569,6 +574,7 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
     def growth() -> tuple[GrowScope, ...]:
         """The growth of each layer given a rule: its run and its two ends."""
         found: list[GrowScope] = []
+        in_store = store_spans(record)
         for k, block in growing(record):
             runs = layout.conn_runs[k]
             if len(runs) != 1:
@@ -585,6 +591,7 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
                     runs[0],
                     population(src),
                     population(dst),
+                    in_store.get(k),
                 )
             )
         return tuple(found)

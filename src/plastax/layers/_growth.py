@@ -18,6 +18,7 @@ from typing import Any
 
 import numpy as np
 
+from plastax._types import Capacity, Format
 from plastax.layers._module import BuildError, _show
 from plastax.layers._record import ConnBlock, Record
 from plastax.policies import INHERIT, ProposeAddConnPolicy, ScoreAddConnPolicy
@@ -60,6 +61,22 @@ _ADVICE = {
         "the attribute."
     ),
     "value": "The value is not one the attribute takes.",
+    "unit": (
+        "In a layer that shares weights the unit of growth is the weight: a "
+        "weight with no live use is grown back at every use. Set `proposes = "
+        '"weights"` and return a `px.policies.WeightProposal` naming one of '
+        "the layer's weights, as `layer.random_weight(rng)`. Growing one use "
+        "of a weight, and a rule that scores weights, are not built."
+    ),
+    "pairs": (
+        "This layer shares no weights, so there is no weight to grow: leave "
+        "`proposes` out and propose a pair of units."
+    ),
+    "weights": (
+        "A shared layer has the weights it started with and a row for every "
+        "use of each: there is nothing a capacity or `dedupe_live` could "
+        "mean. Remove it."
+    ),
     "grid": (
         "A layer's scoring rule scores every pair of the layer's sources and "
         "destinations. A shortlist is for the network's own rule, which would "
@@ -85,11 +102,49 @@ class _Problem:
     advice: str
 
 
-def layer_view(block: ConnBlock) -> LayerView:
+def proposes_weights(rule: object) -> bool:
+    """Whether a growth rule proposes shared weights, and not pairs of units.
+
+    Args:
+        rule: A layer's growth rule.
+
+    Returns:
+        True when the rule declares `proposes = "weights"`.
+    """
+    return getattr(rule, "proposes", "pairs") == "weights"
+
+
+def store_spans(record: Record) -> dict[int, tuple[int, int]]:
+    """Where each sharing block's weights are in the store of shared weights.
+
+    The store holds the weights of the blocks that share and are stored as
+    rows, block after block in the order of the record.
+
+    Args:
+        record: The traced topology.
+
+    Returns:
+        For each such block, by its position among the record's blocks, the
+        place of its first weight and how many weights it has.
+    """
+    spans: dict[int, tuple[int, int]] = {}
+    start = 0
+    for k, block in enumerate(record.blocks):
+        if block.weight_shape is None or block.hint.format is Format.DENSE:
+            continue
+        size = int(np.prod(block.weight_shape, dtype=np.int64))
+        spans[k] = (start, size)
+        start += size
+    return spans
+
+
+def layer_view(block: ConnBlock, weights: tuple[int, int] | None = None) -> LayerView:
     """The population a layer's growth rule is shown: the two handles' units.
 
     Args:
         block: The layer's block of connections.
+        weights: For a block that shares, where its weights are in the store
+            (`store_spans`).
 
     Returns:
         A view of the units the layer was called with and the units it
@@ -97,7 +152,7 @@ def layer_view(block: ConnBlock) -> LayerView:
         and its view is of the units its connections join.
     """
     src, dst = ends(block)
-    return LayerView(population(src), population(dst))
+    return LayerView(population(src), population(dst), weights)
 
 
 def population(ids: np.ndarray) -> UnitRun | tuple[int, ...]:
@@ -309,17 +364,44 @@ def default_selection(rule: object) -> str:
     return "all" if isinstance(rule, ProposeAddConnPolicy) else "top_k"
 
 
-def _said(rule: object) -> list[tuple[str, str]]:
+def _said_of_sharing(rule: object, block: ConnBlock) -> list[tuple[str, str]]:
+    """What a rule says about weights that its layer cannot run.
+
+    Args:
+        rule: The layer's growth rule.
+        block: The layer's block of connections.
+
+    Returns:
+        Each problem as what the rule says and the key of the advice for it.
+    """
+    proposes: object = getattr(rule, "proposes", "pairs")
+    if proposes not in ("pairs", "weights"):
+        return [(f'proposes is {proposes!r}, not "pairs" or "weights"', "value")]
+    if block.weight_shape is None:
+        return [('proposes is "weights"', "pairs")] if proposes == "weights" else []
+    found: list[tuple[str, str]] = []
+    if proposes != "weights" or not isinstance(rule, ProposeAddConnPolicy):
+        what = "scores" if isinstance(rule, ScoreAddConnPolicy) else "proposes pairs"
+        found.append((f"{what}, in a layer that shares weights", "unit"))
+    if hasattr(rule, "dedupe_live"):
+        found.append(("sets dedupe_live", "weights"))
+    if not isinstance(block.capacity, Capacity):
+        found.append((f"the layer has capacity={block.capacity}", "weights"))
+    return found
+
+
+def _said(rule: object, block: ConnBlock) -> list[tuple[str, str]]:
     """What one layer's growth rule says that a layer cannot run.
 
     Args:
         rule: The rule: a `ProposeAddConnPolicy` or a `ScoreAddConnPolicy`, and
             not both.
+        block: The layer's block of connections.
 
     Returns:
         Each problem as what the rule says and the key of the advice for it.
     """
-    found: list[tuple[str, str]] = []
+    found: list[tuple[str, str]] = _said_of_sharing(rule, block)
     if isinstance(rule, ProposeAddConnPolicy):
         found += _said_of_proposing(rule)
     elif isinstance(rule, ScoreAddConnPolicy):
@@ -397,7 +479,7 @@ def check_layer_growth(name: str, record: Record) -> None:
         else:
             problems += [
                 _Problem(block.path, policy, what, advice)
-                for what, advice in _said(rule)
+                for what, advice in _said(rule, block)
             ]
     if not problems:
         return

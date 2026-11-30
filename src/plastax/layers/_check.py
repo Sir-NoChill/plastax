@@ -37,13 +37,18 @@ from plastax._types import (
     UnitIdx,
     _Field,
 )
-from plastax.layers._growth import layer_view, proposes_per_layer
+from plastax.layers._growth import (
+    layer_view,
+    proposes_per_layer,
+    proposes_weights,
+    store_spans,
+)
 from plastax.layers._module import _show
 from plastax.layers._policies import ConnPolicies, UnitPolicies
 from plastax.layers._record import Record
 from plastax.layers._resolve import PolicyTable
 from plastax.monoid import Monoid
-from plastax.policies import Proposal
+from plastax.policies import Proposal, WeightProposal
 from plastax.rng import Rng
 from plastax.views import ConnView, ConnWrite, UnitView, UnitWrite
 
@@ -675,7 +680,10 @@ def _writes(tracer: _Tracer, record: Record, table: PolicyTable) -> list[Fault]:
                 f"{name}, grow",
                 p,
                 "init",
-                lambda u, c, g, i, x, p=p: p.init(u, UnitIdx(i), UnitIdx(i), g),
+                # A rule that grows a shared weight is given no units.
+                (lambda u, c, g, i, x, p=p: p.init(c, ConnIdx(i), g))
+                if proposes_weights(p)
+                else (lambda u, c, g, i, x, p=p: p.init(u, UnitIdx(i), UnitIdx(i), g)),
                 ConnWrite,
             )
     return faults
@@ -691,9 +699,10 @@ def _describe_proposal(proposal: Any) -> Any:
         The three values as leaves, by name, or the class name of a value that
         is not a `Proposal`.
     """
-    if not isinstance(proposal, Proposal):
+    if not isinstance(proposal, Proposal | WeightProposal):
         return type(proposal).__name__
-    return {name: _leaf(value) for name, value in proposal._asdict().items()}
+    leaves = {name: _leaf(value) for name, value in proposal._asdict().items()}
+    return type(proposal).__name__, leaves
 
 
 def _proposals(tracer: _Tracer, record: Record) -> list[Fault]:
@@ -713,12 +722,31 @@ def _proposals(tracer: _Tracer, record: Record) -> list[Fault]:
         rule used by several layers is checked once.
     """
     faults: list[Fault] = []
-    for block in record.blocks:
+    in_store = store_spans(record)
+    for k, block in enumerate(record.blocks):
         rule: Any = block.policies.grow
         if not proposes_per_layer(rule):
             continue
+        if proposes_weights(rule) != (k in in_store):
+            # A rule for weights on a layer that shares none, or for pairs on
+            # one that shares: `check_layer_growth` says so by name.
+            continue
         where = f"{_show(block.path)}, grow"
-        view = layer_view(block)
+        view = layer_view(block, in_store.get(k))
+        # A layer that shares proposes weights, and any other a pair of units.
+        wanted, ends, written = (
+            (
+                "WeightProposal",
+                ("weight",),
+                "px.policies.WeightProposal(weight=, score=)",
+            )
+            if proposes_weights(rule)
+            else (
+                "Proposal",
+                ("src", "dst"),
+                "px.policies.Proposal(src=, dst=, score=)",
+            )
+        )
 
         def call(u: UnitView, c: ConnView, g: Any, i: Any, x: Any) -> Any:
             rng = Rng.for_site(0, i, 1, i.astype(np.uint32), i)
@@ -731,18 +759,19 @@ def _proposals(tracer: _Tracer, record: Record) -> list[Fault]:
             faults.append(_untraced(where, rule, "propose", error))
             continue
         name = _named(rule, "propose")
-        if isinstance(said, str):
+        returned = said if isinstance(said, str) else said[0]
+        if returned != wanted:
             faults.append(
                 Fault(
                     "proposal",
                     where,
                     name,
-                    f"returns  {said}\nexpected  a Proposal, as "
-                    f"`px.policies.Proposal(src=, dst=, score=)`",
+                    f"returns  {returned}\nexpected  a {wanted}, as `{written}`",
                 )
             )
             continue
-        for end in ("src", "dst"):
+        said = said[1]
+        for end in ends:
             leaf = said[end]
             if leaf.shape != () or leaf.dtype.kind not in "iu":
                 faults.append(
@@ -751,9 +780,10 @@ def _proposals(tracer: _Tracer, record: Record) -> list[Fault]:
                         where,
                         name,
                         f"proposes as `{end}`  {_say(leaf, 'value')} of {leaf.dtype}\n"
-                        f"expected  one unit index\n"
+                        f"expected  one index\n"
                         f"`layer.source(k)` and `layer.random_source(rng)` give a "
-                        f"source of the layer; the same for a destination.",
+                        f"source of the layer; the same for a destination, and "
+                        f"for a weight of a layer that shares.",
                     )
                 )
         leaf = said["score"]

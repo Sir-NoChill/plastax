@@ -108,6 +108,40 @@ def _addressable_window(sharding: NamedSharding, size: int) -> tuple[int, int]:
     return spans[0][0], cursor
 
 
+def refuse_sharded_layers(
+    sharding: ShardSpec | None, layered: bool, name: str | None = None
+) -> None:
+    """Refuse sharding for a network built from a topology.
+
+    A network built from a topology keeps each layer's connections at fixed
+    positions: a layer's policies, its shared weights, its dense format and its
+    growth all find the layer's connections by where they are. Sharding splits
+    the connections over devices and does not keep those positions, so the two
+    are not combined. A network built with `NetworkBuilder` is not refused.
+
+    Args:
+        sharding: The sharding asked for, or None for a single device.
+        layered: Whether the network is built from a topology (its static
+            configuration has a `layout`).
+        name: The network's name, for the message; None where only a state is
+            at hand.
+
+    Raises:
+        BuildError: If `sharding` is set and `layered` is true.
+    """
+    if sharding is None or not layered:
+        return
+    # Imported here: plastax.layers imports this module.
+    from plastax.layers import BuildError
+
+    subject = "This network" if name is None else name
+    raise BuildError(
+        f"{subject} cannot be sharded. It is built from a topology, which keeps "
+        f"each layer's connections at fixed positions, and sharding does not "
+        f"keep them. Build it without sharding: leave `sharding` unset (None)"
+    )
+
+
 def scheme_a_mesh(static: NetworkStatic) -> Mesh:
     """Build the Scheme-A device mesh: the first `num_shards` global devices.
 
@@ -167,7 +201,10 @@ def distribute_state[GS](
 
     Raises:
         ValueError: if a bucket capacity is not divisible by the shard count.
+        BuildError: if the state is of a network built from a topology and
+            `static` carries a ShardSpec (see `refuse_sharded_layers`).
     """
+    refuse_sharded_layers(static.sharding, static.layout is not None)
     sharding = static.sharding
     if sharding is None:
         return state

@@ -30,6 +30,7 @@ SMOKE: dict[str, tuple[str, ...]] = {
         "test_dense_record.py",
         "test_primitives_record.py",
     ),
+    "sharding": ("test_sharding_refused.py",),
 }
 
 

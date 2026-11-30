@@ -304,8 +304,20 @@ from it is refused when it is built, by name. The stages that follow are in
 ### 2.7 Populations
 
 Units have no population of their own. A population is defined by a layer: its sources and its
-destinations, the unit indices the layer connected when it was built. A policy attached to a
-layer (growth, for example) is handed a view of those two sets.
+destinations. They are the units of the two handles the layer was called with, the one it
+read and the one it returned (owner, 2026-11-30), and not only the units it connected when it
+was built. The two are the same set for every layer that can be written today; they differ
+once a layer can start sparse.
+
+A growth rule given to a layer is handed a view of those two sets, `px.LayerView`:
+
+- `num_sources` and `num_destinations`, Python ints.
+- `source(k)` and `destination(k)`: the k-th unit of that end, by ascending unit id.
+- `random_source(rng)` and `random_destination(rng)`: one drawn uniformly.
+
+The view is static: it is made once, when the step is compiled, and holds no state. A unit
+that has been pruned is still in the population and may be returned; a proposal with such an
+end is vetoed (section 3.10).
 
 A unit created at run time can join a layer's population. Networks that do this (the later
 `deep_r_progression` notebooks in `phd/structure_search`: growing outputs, inputs and hidden
@@ -618,6 +630,11 @@ create:
 
 - A layer's `grow` creates connections of that layer, from the layer's sources to the layer's
   destinations.
+- **Open:** which policies a grown element has. The owner's position (2026-11-30): it is
+  part of the user's algorithm. The growth policy is given a set of available policies and
+  assigns one when it grows a unit or a connection. What is built is the case of one policy:
+  a connection grown by a layer is stored in the layer's run of slots and so has the
+  layer's policies (section 3.10).
 - **Open:** which policies an element created by the network's `grow` has, and which units
   it may connect into. With the sets a rule named both
   (`ImprintWiring(creates=imprint, into=feature)`); there is no set left to name.
@@ -723,15 +740,101 @@ self.pool = px.layers.CreateConnections(update=None, prune=None, grow=None)
 
 An algorithm that needs to freeze and unfreeze implements that within its own policy.
 
+Growth is not inherited by a layer (section 3.10), so `grow=None` on a layer says the same as
+saying nothing. It does not close the layer to the network's own rule, which may connect any
+two units. Closing it is proposed for when the network's rule runs beside layers. In the
+policy table a layer's `grow` is its own rule or none (built 2026-11-30).
+
 ### 3.10 Growth, pruning and capacity
 
-Growth has two forms, following the rule for every policy: the network's is the default and a
-layer's overrides it.
+Growth has two forms, and they are separate (owner, 2026-11-30). It is the one phase a layer
+does not inherit from the network.
 
-- The network's `grow` may connect any two units. **Open:** which policies what it creates
-  has (section 3.6).
-- A layer may carry its own `grow`. A new connection goes from that layer's sources to that
-  layer's destinations, has that layer's policies, and uses that layer's slots.
+- The network's `grow` may connect any two units. What it creates belongs to no layer.
+  **Open:** which policies what it creates has (section 3.6).
+- A layer has growth only if it is given `grow=`. A new connection goes from one of that
+  layer's sources to one of that layer's destinations and is stored in that layer's own run
+  of slots. **Open:** which policies it has (section 3.6); built, the layer's.
+
+The two are still exclusive. A network that grows connections of its own keeps no layout,
+and its layers cannot have policies of their own, a growth rule included. **Open:** whether
+the network-wide rule should remain at all; the owner is not sure (2026-11-30).
+
+**A layer's rule** (built 2026-11-30) is a `ProposeAddConnPolicy` whose `proposer` is
+`"per_layer"` and whose `on_overflow` is `"drop"`. The layer is the one proposer, and
+`propose` is handed a `px.LayerView` (section 2.7).
+
+<!-- fmt: off -->
+```python
+class RandomRegrow(px.policies.ProposeAddConnPolicy[Globals]):
+    proposer = "per_layer"
+    proposals_per_proposer = 256
+    dedupe_live = True
+    on_overflow = "drop"
+
+    def propose(self, u, layer: px.LayerView, j, g, rng) -> px.policies.Proposal:
+        return px.policies.Proposal(
+            src=layer.random_source(rng), dst=layer.random_destination(rng), score=rng.uniform()
+        )
+
+    def init(self, u, src, dst, g) -> px.ConnWrite:
+        return px.ConnWrite.of((px.WEIGHT, 0.0))
+```
+<!-- fmt: on -->
+
+- `propose` is passed `rng` today; `self.rng(g, j)` (section 3.5) is not built. The stream
+  of a layer's proposals is keyed by the layer's path: two layers given one rule object draw
+  different pairs, and adding a layer does not change the draws of the others.
+- A proposal with an end outside the layer's population, or that is not a live unit, is
+  vetoed. Membership takes the place of the window by level.
+- A grown connection has `init`'s values and the default of every other field, so a slot's
+  previous tenant leaves nothing behind.
+- What a layer grows fills the free slots of its run: those freed by pruning, and those past
+  its initial connections when its capacity is a number. `capacity=px.Capacity.INITIAL`
+  therefore conserves the count with no counter, and a number as capacity lets the layer
+  grow up to it. Layer growth runs after pruning, so a slot freed in a step can be refilled
+  in that step.
+- What does not fit is dropped and no overflow is flagged. This is fine for now (owner,
+  2026-11-30). **To do:** a full layer signals a reallocation of its run, unless a strict
+  no-reallocation flag is set.
+
+**A layer's rule may score instead** (built 2026-11-30): a `ScoreAddConnPolicy` given to a
+layer scores every pair of the layer's sources and destinations, the sources in ascending
+order and for each the destinations. Everything after the candidates is as for a rule that
+proposes. `score` is called once per growth step, with the units as the step left them. In
+a batched step those are the units reduced over the batch, so a score that needs each
+sample's own values, such as the mean over the batch of a gradient times an activation
+(RigL), cannot be written yet. **Open:** how such a score is declared; most likely as a
+contribution reduced over the batch, as a connection update's is (section 3.3).
+
+Which attributes a layer's rule reads. One that is not read is refused when the network is
+built, not ignored:
+
+| Attribute | On a layer |
+|---|---|
+| `proposals_per_proposer` | read: the number of candidates a step |
+| `dedupe_live` | read: against the layer's own connections; another layer may join the same two units |
+| `dedupe_step` | read |
+| `selection`, `threshold(g)` | read; when not given, `"all"` for a rule that proposes and `"top_k"` for a rule that scores; `"top_k"` takes its number from `max_new_per_step` and is refused without one |
+| `max_new_per_step` | read: the cap on what the layer commits in a step |
+| `trigger`, `when(g)` | read, for this layer alone |
+| `on_overflow` | must be `"drop"` |
+| `max_new_per_level`, `level_cap_scope` | refused: a layer's sources are on one level |
+| `max_level_gap`, `direction`, `allow_self_loops` | refused: membership replaces the window |
+| `candidates` other than `"exhaustive"`, `shortlist_size`, `importance` | refused on a rule that scores: it scores every pair of the layer |
+
+A layer that grows has all its sources on one level and every destination on a deeper one,
+checked when the network is built (not under pipeline propagation, which keeps no order).
+Nothing it grows changes a level or asks for a resort, and the layout does not change. A
+growing layer that starts with no connections is refused. The owner wants a way to design
+around the one-level rule later: a wrapper that gives several layers one growth rule,
+`px.layers.SharedGrowth(...)`. It is not designed.
+
+Not run yet, and refused when the network is built:
+
+- Growth in a layer that shares weights or is hinted `DENSE`.
+- The per-unit, per-connection and global proposers on a layer. They are for the network's
+  own rule, and a `"per_layer"` rule is refused as the network's.
 
 A compiled step cannot raise. A network-level growth proposal into a unit that cannot accept
 the connection is not created, and is emitted as a non-fatal error: it is added to an error
@@ -954,6 +1057,18 @@ far:
   the field's, or a value that is not a scalar.
 - A field written under the name of a different field.
 - A policy method that raises when it is called for one element.
+- A layer's `propose` that does not return a proposal of two unit indices and a float
+  (fault kind `proposal`).
+
+Refused when the network is built, each by name (built 2026-11-30, sections 3.10 and 7):
+
+- A layer's growth rule that says something a layer cannot run: a proposer other than
+  `"per_layer"`, a shortlist on a rule that scores, an `on_overflow` other than `"drop"`, an
+  attribute that places growth by level, or a value an attribute it reads cannot take. One
+  error lists them all.
+- A growing layer whose sources are on several levels, that has a destination not deeper
+  than its sources, or that starts with no connections.
+- Sharding of a network built from a topology.
 
 A `map` sent to units that have no unit half in that phase is sound: nothing reduces what
 arrives, so it is dropped, and the units' own policies need no change. A frozen layer,
@@ -985,7 +1100,8 @@ A warning, not an error: `reset_global` is set.
 
 - **Batching** comes last. Today's batched step and batch reductions are not part of this
   interface yet.
-- **Sharding** is left as it is and allowed to break.
+- **Sharding** is left as it is and allowed to break. A network built from a topology cannot
+  be sharded; it is refused when it is built (owner, 2026-11-30).
 - **Unit addition into existing layers**: the mechanism (section 2.7).
 - **Weights as references.** A connection's weight could be a reference with three targets: its
   own slot, a shared weight, or a unit's activation. The third is a connection that multiplies

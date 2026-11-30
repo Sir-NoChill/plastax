@@ -2,9 +2,11 @@
 
 A layer given `grow=` grows connections from its own sources to its own
 destinations, into its own free slots. Its rule is a `ProposeAddConnPolicy`
-whose proposer is the layer (`proposer = "per_layer"`). The attributes that
-place the network's growth by level have no meaning inside one layer, and one
-that would not be read is refused here, by name, when the network is built.
+whose proposer is the layer (`proposer = "per_layer"`), or a
+`ScoreAddConnPolicy`, which scores every pair of the layer's two ends. The
+attributes that place the network's growth by level have no meaning inside one
+layer, and one that would not be read is refused here, by name, when the
+network is built.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ PER_LAYER = "per_layer"
 _WINDOW = ("max_level_gap", "direction", "allow_self_loops")
 _PER_LEVEL = ("max_new_per_level", "level_cap_scope")
 _SELECTIONS = ("top_k", "threshold", "all")
+_SHORTLIST = ("shortlist_size", "importance")
 
 _ADVICE = {
     "kind": (
@@ -57,6 +60,11 @@ _ADVICE = {
         "the attribute."
     ),
     "value": "The value is not one the attribute takes.",
+    "grid": (
+        "A layer's scoring rule scores every pair of the layer's sources and "
+        "destinations. A shortlist is for the network's own rule, which would "
+        "otherwise score every pair of units. Remove the attribute."
+    ),
 }
 
 
@@ -211,6 +219,23 @@ def proposes_per_layer(rule: object) -> bool:
     return _positional(rule.propose) in (5, None)
 
 
+def grows_per_layer(rule: object) -> bool:
+    """Whether a rule is one a layer's growth is run with.
+
+    Args:
+        rule: What a layer was given as `grow=`.
+
+    Returns:
+        True for a rule that proposes for the layer (`proposes_per_layer`), and
+        for a rule that scores and does not propose.
+    """
+    if proposes_per_layer(rule):
+        return True
+    return isinstance(rule, ScoreAddConnPolicy) and not isinstance(
+        rule, ProposeAddConnPolicy
+    )
+
+
 def _count(value: object) -> bool:
     """Whether a value is an int of at least 1, and not a bool."""
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
@@ -228,8 +253,8 @@ def _positional(method: Callable[..., object]) -> int | None:
     return sum(1 for p in parameters if p.kind in kinds)
 
 
-def _said(rule: ProposeAddConnPolicy[Any]) -> list[tuple[str, str]]:
-    """What one layer's proposing rule says that a layer cannot run.
+def _said_of_proposing(rule: ProposeAddConnPolicy[Any]) -> list[tuple[str, str]]:
+    """What a layer's proposing rule says about who proposes and how often.
 
     Args:
         rule: The rule, a `ProposeAddConnPolicy`.
@@ -250,13 +275,62 @@ def _said(rule: ProposeAddConnPolicy[Any]) -> list[tuple[str, str]]:
         found.append(
             (f"proposals_per_proposer is {number!r}, not an int of at least 1", "value")
         )
+    return found
+
+
+def _said_of_scoring(rule: ScoreAddConnPolicy[Any]) -> list[tuple[str, str]]:
+    """What a layer's scoring rule says about which pairs it scores.
+
+    Args:
+        rule: The rule, a `ScoreAddConnPolicy`.
+
+    Returns:
+        Each problem as what the rule says and the key of the advice for it.
+    """
+    found: list[tuple[str, str]] = []
+    candidates = getattr(rule, "candidates", "exhaustive")
+    if candidates != "exhaustive":
+        found.append((f"candidates is {candidates!r}", "grid"))
+    found += [(f"sets {name}", "grid") for name in _SHORTLIST if hasattr(rule, name)]
+    return found
+
+
+def default_selection(rule: object) -> str:
+    """The `selection` of a layer's rule that names none.
+
+    Args:
+        rule: A layer's growth rule.
+
+    Returns:
+        `"all"` for a rule that proposes: every finite proposal, best first,
+        into the free slots. `"top_k"` for a rule that scores, as on the
+        network: of the whole grid, the best `max_new_per_step`.
+    """
+    return "all" if isinstance(rule, ProposeAddConnPolicy) else "top_k"
+
+
+def _said(rule: object) -> list[tuple[str, str]]:
+    """What one layer's growth rule says that a layer cannot run.
+
+    Args:
+        rule: The rule: a `ProposeAddConnPolicy` or a `ScoreAddConnPolicy`, and
+            not both.
+
+    Returns:
+        Each problem as what the rule says and the key of the advice for it.
+    """
+    found: list[tuple[str, str]] = []
+    if isinstance(rule, ProposeAddConnPolicy):
+        found += _said_of_proposing(rule)
+    elif isinstance(rule, ScoreAddConnPolicy):
+        found += _said_of_scoring(rule)
     overflow = getattr(rule, "on_overflow", "flag")
     if overflow != "drop":
         found.append((f"on_overflow is {overflow!r}", "overflow"))
     found += [(f"sets {name}", "window") for name in _WINDOW if hasattr(rule, name)]
     found += [(f"sets {name}", "level") for name in _PER_LEVEL if hasattr(rule, name)]
 
-    selection = getattr(rule, "selection", "all")
+    selection = getattr(rule, "selection", default_selection(rule))
     cap: object = getattr(rule, "max_new_per_step", None)
     if selection not in _SELECTIONS:
         found.append((f"selection is {selection!r}, not one of {_SELECTIONS}", "value"))
@@ -296,8 +370,7 @@ def check_layer_growth(name: str, record: Record) -> None:
     """Refuse a layer's growth rule that says something a layer cannot run.
 
     Looks at the rule each layer was given as `grow=`, and not at the
-    network's own. A scoring rule is passed over: whether a layer may have one
-    is not decided.
+    network's own.
 
     Args:
         name: The network's name, for the message.
@@ -305,9 +378,10 @@ def check_layer_growth(name: str, record: Record) -> None:
 
     Raises:
         BuildError: If a layer's rule is both kinds of rule or neither; if a
-            proposing rule's proposer is not the layer, its `on_overflow` is
-            not `"drop"`, or it sets an attribute that places growth by level;
-            or if an attribute it does read has a value it cannot take.
+            proposing rule's proposer is not the layer; if a scoring rule asks
+            for a shortlist; if the rule's `on_overflow` is not `"drop"`, or it
+            sets an attribute that places growth by level; or if an attribute
+            it does read has a value it cannot take.
     """
     problems: list[_Problem] = []
     for block in record.blocks:
@@ -320,7 +394,7 @@ def check_layer_growth(name: str, record: Record) -> None:
         if proposes == scores:
             what = "has both propose and score" if proposes else "is neither"
             problems.append(_Problem(block.path, policy, what, "kind"))
-        elif isinstance(rule, ProposeAddConnPolicy):
+        else:
             problems += [
                 _Problem(block.path, policy, what, advice)
                 for what, advice in _said(rule)

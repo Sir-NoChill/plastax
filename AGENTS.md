@@ -246,6 +246,13 @@ uv run pytest -m "not slow" # fast suite (what pre-push runs)
 uv run pytest               # full suite (includes optax/C++ oracle parity)
 ```
 
+While a feature is being built, run its own tests after each change and the rest at
+the end of a stage: `uv run pytest tests/interface -q --smoke=<feature> -n 8`. A feature is
+a list of test files in the `SMOKE` table of `tests/interface/conftest.py`. **When you start
+a feature that has no entry, or one small enough that its tests are a few files, add an
+entry for it first**, and add each new test file to it as you write it
+(`tests/interface/README.md`, "Faster runs").
+
 Tests force `JAX_PLATFORMS=cpu` and fake 4 CPU devices (`tests/conftest.py`) for
 determinism and to run sharding tests without accelerators. GPU-scaled sparse
 work uses a separate venv (see the sparse example docstrings).

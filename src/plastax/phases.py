@@ -5350,6 +5350,48 @@ def level_major(
     return top_idx[order], filled[order]
 
 
+def commit_values(
+    static: NetworkStatic,
+    init_one: Callable[[jax.Array, jax.Array], dict[str, jax.Array]],
+    src: Int32[Array, " k"],
+    dst: Int32[Array, " k"],
+) -> dict[str, jax.Array]:
+    """The values a growth step writes for its selected candidates.
+
+    Args:
+        static: static network configuration, naming the connection columns.
+        init_one: the rule's `init` for one pair, returning what it writes by
+            column name.
+        src: each candidate's source.
+        dst: each candidate's destination.
+
+    Returns:
+        Every connection column's `(k,)` values but `DEAD`, which a claim
+        always clears: the two ends, what `init` writes, and the default of
+        every field it does not, each in the column's dtype.
+    """
+    batched_init = jax.vmap(init_one)(src, dst)
+    values: dict[str, jax.Array] = {}
+    for spec in static.conn_fields:
+        if spec.name == FROM_ID.name:
+            values[spec.name] = src.astype(spec.dtype)
+        elif spec.name == TO_ID.name:
+            values[spec.name] = dst.astype(spec.dtype)
+        elif spec.name == DEAD.name:
+            continue  # a claim always clears DEAD
+        elif spec.name in batched_init:
+            values[spec.name] = batched_init[spec.name].astype(spec.dtype)
+        else:
+            # Not touched by the rule's init: reset to the field default
+            # rather than inheriting whatever a previous tenant (a conn
+            # tombstoned by this same step's prune_conn pass, or the
+            # builder's initial padding) left behind.
+            values[spec.name] = jnp.full(
+                src.shape, np.asarray(spec.default), dtype=spec.dtype
+            )
+    return values
+
+
 def build_add_conn_phase[GS](
     net: type[Network[GS]],
     static: NetworkStatic,
@@ -5841,26 +5883,7 @@ def build_add_conn_phase[GS](
             # deeper than its source breaks the leveling invariant, so it
             # marks the network as needing a topological resort.
             level_preserving = unit_level[top_dst] > unit_level[top_src]
-            batched_init = jax.vmap(init_one)(top_src, top_dst)
-            values: dict[str, jax.Array] = {}
-            for spec in static.conn_fields:
-                if spec.name == FROM_ID.name:
-                    values[spec.name] = top_src.astype(spec.dtype)
-                elif spec.name == TO_ID.name:
-                    values[spec.name] = top_dst.astype(spec.dtype)
-                elif spec.name == DEAD.name:
-                    continue  # a claim always clears DEAD
-                elif spec.name in batched_init:
-                    values[spec.name] = batched_init[spec.name].astype(spec.dtype)
-                else:
-                    # Not touched by ac.init: reset to the field
-                    # default rather than inheriting whatever a previous
-                    # tenant (a conn tombstoned by this same step's
-                    # prune_conn pass, or the builder's initial padding)
-                    # left behind.
-                    values[spec.name] = jnp.full(
-                        top_idx.shape, np.asarray(spec.default), dtype=spec.dtype
-                    )
+            values = commit_values(static, init_one, top_src, top_dst)
             claims.append(
                 GrowthClaim(
                     growable=top_growable,

@@ -87,7 +87,10 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
   it started with, so pruning and growth together rewire it; a number as
   capacity lets it grow up to that. What does not fit is dropped and no
   overflow is flagged. The layout, the levels and every other layer are
-  unchanged. Not run yet: a scoring rule on a layer, a layer with sources on
+  unchanged. A `ScoreAddConnPolicy` may be given to a layer too: it scores
+  every pair of the layer's sources and destinations, with `selection =
+  "top_k"` taking its number from `max_new_per_step`; in a batched step it
+  sees the units reduced over the batch. Not run yet: a layer with sources on
   several levels, growth in a layer that shares weights or is hinted `DENSE`,
   and a network's own growth beside its layers'.
 - Shared weights. `layers.Dense(features, shared=True)` uses one weight for each

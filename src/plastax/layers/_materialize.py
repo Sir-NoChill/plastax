@@ -474,6 +474,13 @@ def _check_dense(record: Record, net: type[Network[Any]]) -> None:
         policies = table.conns[k]
         if block.src_ids is None or block.dst_ids is None:
             raise refuse(block, "its record does not keep its two handles", rows)
+        if block.native is not None and block.weight_shape is None:
+            raise refuse(
+                block,
+                "it is a convolution whose taps each have a weight of their own. "
+                "A convolution is run as one tensor operation with one kernel",
+                "Share the kernel (`shared=True`), or leave the hint out",
+            )
         if not isinstance(block.capacity, Capacity):
             raise refuse(
                 block,
@@ -660,6 +667,22 @@ def _dense_block(
             f"one product at one point of the pass, so its sources are on one "
             f"level. Leave the hint out, or give each level's sources a layer "
             f"of its own"
+        )
+    level = int(on[0]) if on.size else 0
+    if block.native is not None:
+        # A convolution: between the two grids, with the block's weights as
+        # its kernel. `_check_dense` has seen that the block shares them.
+        assert block.weight_shape is not None
+        return DenseBlock(
+            path=block.path,
+            shape=tuple(block.shape),
+            src=_end(block.native.src),
+            src_shape=tuple(block.native.src.shape),
+            dst=_end(block.native.dst),
+            dst_shape=tuple(block.native.dst.shape),
+            weight_shape=tuple(block.weight_shape),
+            level=level,
+            conv=block.native.op,
         )
     return DenseBlock(
         path=block.path,

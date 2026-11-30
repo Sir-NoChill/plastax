@@ -22,6 +22,7 @@ from plastax.layers._primitives import (
     check_capacity,
     check_hint,
 )
+from plastax.layers._record import Native
 from plastax.layers._units import ShapeError, Units
 from plastax.policies import (
     INHERIT,
@@ -33,6 +34,7 @@ from plastax.policies import (
     Prune,
     Update,
 )
+from plastax.state import Convolution
 
 type Padding = str | Sequence[tuple[int, int]]
 
@@ -164,8 +166,9 @@ class Conv(Module):
         bias_init: The same for the bias weights. None starts them at 0.
         capacity: How many connection slots `weight` is given, as on `Dense`.
         hint: What is predicted to run the layer best (a `plastax.Hint`), or
-            None. `plastax.Format.DENSE` is refused: a convolution is not run
-            as a tensor operation yet.
+            None. With `plastax.Format.DENSE` a shared convolution is run as
+            one `jax.lax.conv_general_dilated` and has no connection rows; its
+            pruning and growth are then refused, as for any dense layer.
         forward: The layer's forward pass, as on `Dense`: a pair, whose `conn`
             half goes to `weight` and whose `unit` half to `units`.
         backward: The layer's backward pass.
@@ -180,7 +183,7 @@ class Conv(Module):
         ValueError: If `features` is less than 1.
         BuildError: If `capacity` is neither a `plastax.Capacity` nor a
             non-negative integer, `hint` is not a `plastax.Hint`, or the hint's
-            format is `plastax.Format.DENSE`.
+            format is `plastax.Format.DENSE` and the layer is not `shared`.
     """
 
     def __init__(
@@ -223,11 +226,13 @@ class Conv(Module):
         self.bias_init = bias_init
         self.capacity = check_capacity(type(self).__name__, capacity)
         self.hint = check_hint(type(self).__name__, hint)
-        if self.hint.format is Format.DENSE:
+        if self.hint.format is Format.DENSE and not self.shared:
             raise BuildError(
-                "Conv was given hint=px.Hint(format=px.Format.DENSE). A "
-                "convolution is stored as connection rows for now; running it as "
-                "a tensor operation is not built. Leave the hint out"
+                "Conv was given hint=px.Hint(format=px.Format.DENSE) and "
+                "shared=False. A convolution is run as one tensor operation with "
+                "one kernel; taps that each have a weight of their own are "
+                "stored as connection rows. Leave the hint out, or share the "
+                "kernel"
             )
         self.conn_policies, self.unit_policies = split_pairs(
             type(self).__name__,
@@ -349,6 +354,9 @@ class Conv(Module):
             y[unit],
             weight_shape=(*kernel, channels, self.features) if shared else None,
             where=None if inside.all() else inside[..., None, None],
+            # What the windows are, taken together: for a layer run as one
+            # tensor operation.
+            native=Native(Convolution(stride, pads, dilation), x.ids, y.ids),
         )
         if self.bias:
             self.bias_weight(

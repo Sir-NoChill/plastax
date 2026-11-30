@@ -19,7 +19,7 @@ from plastax._types import Capacity, Format, Hint
 from plastax.init import Initializer
 from plastax.layers._module import BuildError, Module, _show
 from plastax.layers._policies import Given, conn_policies, unit_policies
-from plastax.layers._record import ConnBlock
+from plastax.layers._record import ConnBlock, Native
 from plastax.layers._units import ShapeError, Units
 from plastax.policies import (
     INHERIT,
@@ -281,6 +281,7 @@ class CreateConnections(Module):
         *,
         weight_shape: tuple[int, ...] | None = None,
         where: np.ndarray | None = None,
+        native: Native | None = None,
     ) -> None:
         """Create the connections.
 
@@ -299,6 +300,10 @@ class CreateConnections(Module):
                 the weight of its place whether or not its neighbours exist.
                 This is how a window that reaches past the edge of its input
                 is written.
+            native: None, or the tensor operation these connections are, for a
+                layer hinted `plastax.Format.DENSE` whose connections are not
+                the plain product of its handles (`plastax.layers.Native`). It
+                changes nothing about what is created; `Conv` gives it.
 
         Raises:
             TypeError: If `src` or `dst` is not a handle.
@@ -345,7 +350,7 @@ class CreateConnections(Module):
                     f"`where` of shape {mask.shape} does not broadcast to the "
                     f"handles' shape {shape}"
                 ) from None
-            if self.hint.format is Format.DENSE:
+            if self.hint.format is Format.DENSE and native is None:
                 raise BuildError(
                     "a layer hinted px.Format.DENSE is run as one tensor product "
                     "over every pair of its handles, so it cannot leave pairs out "
@@ -385,6 +390,7 @@ class CreateConnections(Module):
                 src.ids,
                 dst.ids,
                 place,
+                native,
             )
         )
         block = record.blocks[-1]

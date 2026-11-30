@@ -18,6 +18,7 @@ from plastax.init import Initializer
 from plastax.layers._module import BuildError, Module, setup_tree
 from plastax.layers._policies import ConnPolicies, UnitPolicies
 from plastax.layers._units import ShapeError, Units
+from plastax.state import Convolution
 
 
 def _no_ids() -> np.ndarray:
@@ -44,6 +45,26 @@ class UnitBlock:
     shape: tuple[int, ...]
     constant: float | None = None
     policies: UnitPolicies = UnitPolicies()
+
+
+@dataclass(eq=False)
+class Native:
+    """The tensor operation that computes a block, for when it is run as one.
+
+    A block hinted `plastax.Format.DENSE` is the plain product of its handles
+    and its weights unless it says otherwise here. A layer whose connections
+    are a convolution says so, with the two grids the convolution is between;
+    the block's own handles are the windows, tap by tap.
+
+    Attributes:
+        op: The convolution's stride, padding and dilation.
+        src: The unit ids of the input, in the shape `spatial + (channels,)`.
+        dst: The unit ids of the output, in the shape `out + (features,)`.
+    """
+
+    op: Convolution
+    src: np.ndarray
+    dst: np.ndarray
 
 
 @dataclass(eq=False)
@@ -82,6 +103,8 @@ class ConnBlock:
             Otherwise the call left some out (`where=`), and this is the place
             of each connection it did create in row-major order over `shape`,
             ascending: connection `k` is at `np.unravel_index(place[k], shape)`.
+        native: None, or the tensor operation the block is when it is hinted
+            `plastax.Format.DENSE` and is not the plain product of its handles.
     """
 
     path: tuple[str, ...]
@@ -96,6 +119,7 @@ class ConnBlock:
     src_ids: np.ndarray | None = None
     dst_ids: np.ndarray | None = None
     place: np.ndarray | None = None
+    native: Native | None = None
 
     def weight_of(self, k: np.ndarray) -> np.ndarray:
         """Give the weight each of some of the block's connections uses.

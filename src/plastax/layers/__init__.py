@@ -9,6 +9,7 @@ policies of its own; `resolve` works out each block's against the network's.
 """
 
 from plastax.layers._check import Fault, check
+from plastax.layers._conv import Conv
 from plastax.layers._dense import Dense
 from plastax.layers._draw import draw
 from plastax.layers._materialize import materialize
@@ -25,6 +26,7 @@ __all__ = [
     "ConnPolicies",
     "CreateConnections",
     "CreateUnits",
+    "Conv",
     "Dense",
     "Fault",
     "Module",

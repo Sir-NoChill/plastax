@@ -758,6 +758,14 @@ In a dense layer a pruned connection is masked out and a connection grown back i
 layer's block is unmasked. A connection grown between two units that the dense block does not
 cover is stored in a sparse format beside it. Units are never added to a dense block.
 
+A dense layer has no connection rows. Its weights are one array of that layer's own, and
+each field its update's `step` writes is a further array of the same shape beside it, as
+`torch.nn.Linear.weight` and an optimizer's state for it are. They are not part of the store
+that shared weights of layers on rows use.
+
+Until masking is built, a dense layer is refused, by name, when the network is built: a
+pruning or growth policy of its own, and unit pruning or addition in its units.
+
 **Open:** masking one use of a shared weight in a dense convolution. A native convolution
 cannot leave out a single use, so this needs either the correction connections of card
 `dense-tap-exceptions` or falling back to a sparse format for that layer.
@@ -791,6 +799,27 @@ px.Config(format=px.Format.AUTO,                # on the network: the defaults
 
 - `px.Format` is `AUTO`, `COO`, `CSR` or `DENSE`. A format on a layer is a prediction by the
   user of what will run best; the network's is the default.
+- `px.Hint` is a frozen dataclass with one field, `format: px.Format = px.Format.AUTO`. It
+  is given as `hint=` to `px.layers.Dense` and to `px.layers.CreateConnections`.
+- `COO` and `CSR` on a layer are accepted and recorded, and change nothing yet: the row
+  layout is still one choice for the whole step.
+- A `DENSE` hint is honoured when the layer can run as one tensor product. That is when its
+  policies declare it:
+    - forward and backward: the connection half declares `linear_input = F`, which says its
+      `map` is exactly the weight times `u[F, other]`, and the unit half's `combine` is a
+      sum;
+    - update: the connection half declares `product_of = (at_dst, at_src)`, which says its
+      `contribution` is exactly `u[at_dst, dst] * u[at_src, src]`, combined by a sum.
+
+  The declarations are trusted, not checked against `map` or `contribution`, so they must
+  be true. A `DENSE` hint on a layer whose policies do not declare them is an error when the
+  network is built (section 6), never a silent fall back to rows.
+- Deferred: running a dense layer whose policies declare nothing, as the policy's `map`
+  broadcast over the layer's matrix and its `combine` reduced along the source axis; and an
+  update whose total has more than one part (UPGD), which stays on rows.
+- A hint on `px.layers.Dense` is the hint of both of its blocks of connections: with
+  `DENSE`, the bias connections are a dense block too.
+- `px.Config` is not built yet (card `hints-and-config`).
 - Representation optimization, the framework changing formats on its own, is opt-in and off by
   default.
 - `unit_capacity` is how many units the arena can hold. Capacity for growth is configuration.

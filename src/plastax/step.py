@@ -19,7 +19,7 @@ from jax.sharding import PartitionSpec
 from jaxtyping import Array, Bool, Float
 
 from plastax._types import ACTIVATION, Propagation
-from plastax.distributed import scheme_a_mesh
+from plastax.distributed import refuse_sharded_layers, scheme_a_mesh
 from plastax.network import Network
 from plastax.phases import (
     GrowthRemainder,
@@ -196,6 +196,8 @@ def make_step[GS](
         A jitted step function for the given network and static config.
 
     Raises:
+        BuildError: If `static` has a sharding and is of a network built from a
+            topology, which is not sharded (see `refuse_sharded_layers`).
         NotImplementedError: If `outputs` is set for a batched step, whose
             per-sample outputs are not kept.
         ValueError: If `batch_size` is below 1, or set for a PIPELINE net
@@ -205,6 +207,7 @@ def make_step[GS](
             first traced if a per-sample phase writes a unit column its
             `batch_reduction` leaves undeclared or declares NOT_BATCHED.
     """
+    refuse_sharded_layers(static.sharding, static.layout is not None, net.__name__)
     if batch_size is not None:
         if outputs:
             raise NotImplementedError(

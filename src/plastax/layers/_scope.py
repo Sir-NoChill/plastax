@@ -21,10 +21,11 @@ import jax
 import numpy as np
 
 from plastax._types import Format
+from plastax.layers._growth import ends, growing, population
 from plastax.layers._module import BuildError, _show
 from plastax.layers._record import Record
 from plastax.layers._resolve import PolicyTable, _same, resolve
-from plastax.state import NetworkStatic, Span
+from plastax.state import NetworkStatic, Run, Span, UnitRun
 
 if TYPE_CHECKING:
     from plastax.network import Network
@@ -169,6 +170,32 @@ class Pass:
 
 
 @dataclass(frozen=True)
+class GrowScope:
+    """One layer's connection growth: the rule, where it stores, who it connects.
+
+    Unlike an update or a pruning, a growth scope is one block and not one
+    policy: two layers given the same rule are two proposers, each with its own
+    units and its own slots.
+
+    Attributes:
+        policy: The layer's growth rule.
+        path: The layer's path, for messages and for the rule's random stream.
+        run: The layer's one run of slots. What the rule grows is stored in its
+            free slots and nowhere else.
+        sources: The units a connection it grows may start from: those of the
+            handle the layer was called with.
+        destinations: The units one may end at: those of the handle the layer
+            returned.
+    """
+
+    policy: Any
+    path: tuple[str, ...]
+    run: Run
+    sources: UnitRun | tuple[int, ...]
+    destinations: UnitRun | tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class Scopes:
     """The scope of each policy of each phase a layer may differ in.
 
@@ -186,6 +213,9 @@ class Scopes:
         update_dense: The update of each block that is run as a tensor product
             (`NetworkStatic.dense`) and has one. Such a block has no slots, so
             it is in no run of `update_conn`.
+        grow_conn: The connection growth of each layer that was given a rule of
+            its own, in the order of the build record. Empty for a network no
+            layer of which grows; the network's own rule is not a scope.
     """
 
     forward: Pass
@@ -195,6 +225,7 @@ class Scopes:
     prune_unit: tuple[UnitScope, ...]
     prune_conn: tuple[ConnScope, ...]
     update_dense: tuple[DenseUpdate, ...] = ()
+    grow_conn: tuple[GrowScope, ...] = ()
 
     @property
     def whole(self) -> bool:
@@ -373,8 +404,9 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
 
     Raises:
         BuildError: If a block of connections is sent to units that reduce in
-            two different ways, or `static` was not built from this network's
-            topology.
+            two different ways, if `static` was not built from this network's
+            topology, or if a layer that grows connections does not have
+            exactly one run of slots.
     """
     layout = static.layout
     if layout is None or net.topology is None:
@@ -534,6 +566,29 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
             for policy in _distinct([network, *blocks])
         )
 
+    def growth() -> tuple[GrowScope, ...]:
+        """The growth of each layer given a rule: its run and its two ends."""
+        found: list[GrowScope] = []
+        for k, block in growing(record):
+            runs = layout.conn_runs[k]
+            if len(runs) != 1:
+                raise BuildError(
+                    f"{_show(block.path)} grows connections "
+                    f"({type(block.policies.grow).__name__}) and has "
+                    f"{len(runs)} runs of slots; a layer that grows has one"
+                )
+            src, dst = ends(block)
+            found.append(
+                GrowScope(
+                    block.policies.grow,
+                    block.path,
+                    runs[0],
+                    population(src),
+                    population(dst),
+                )
+            )
+        return tuple(found)
+
     forward = pass_of("forward")
     assert forward is not None  # a network has a forward unit half
     return Scopes(
@@ -548,4 +603,5 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
             for k, cell in enumerate(conn_cells("update")[1])
             if is_dense[k] and cell is not None
         ),
+        grow_conn=growth(),
     )

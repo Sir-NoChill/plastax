@@ -75,6 +75,17 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 
 ### Added
 
+- Pruning and growing a shared weight at all its uses. A `PruneConnPolicy` with
+  `per = "weight"`, given to a layer that shares weights, takes
+  `predicate(self, c, cid, g)`, is asked once for each weight, and removes a
+  weight at every use of it: what pruning a kernel entry means in RigL and in
+  PyTorch's pruning. A layer's growth rule with `proposes = "weights"` returns a
+  `px.policies.WeightProposal` naming one of the layer's weights
+  (`layer.weight(k)`, `layer.random_weight(rng)`); a weight with no live use is
+  grown back at every use, with `init(self, c, cid, g)`'s value and the default
+  of every other field of the weight, so an optimizer's moments start again. A
+  layer is pruned and grown by the weight or by the use, not both. Pruning one
+  use of a weight, as before, is what a policy without `per` does.
 - `px.LayerView`: a layer's population as its growth rule will see it,
   `num_sources`, `num_destinations`, `source(k)`, `destination(k)`,
   `random_source(rng)` and `random_destination(rng)`.

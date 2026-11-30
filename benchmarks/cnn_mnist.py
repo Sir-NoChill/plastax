@@ -1,0 +1,264 @@
+r"""A small convolutional network on MNIST: time and accuracy.
+
+28x28x1 inputs, a 3x3 convolution with stride 2 and ReLU, a second one, and a
+dense head of 10 outputs; softmax cross-entropy on the batch mean and plain SGD.
+The convolutions share their kernels (`px.layers.Conv`, `shared=True`) and are
+stored as connection rows: one connection for every tap of every window, each
+naming the kernel entry it uses. The head is run as a tensor product
+(`px.Format.DENSE`) unless `--head rows`.
+
+    python benchmarks/cnn_mnist.py
+    python benchmarks/cnn_mnist.py --prune 0.02 --regrow 8   # the kernels rewire
+
+With `--prune t` a kernel entry whose magnitude falls under `t` is removed at
+every position (`per = "weight"`), and with `--regrow n` up to `n` removed
+entries of each kernel are grown back at random each step, at zero. A grown
+entry is under the threshold, so it lives for one step unless its first update
+carries it over: the two together show the mechanism, not a tuned method.
+
+Strided convolutions stand in for pooling, which is not built. Run it as
+`mnist_frameworks.py` is run. Prints one line of JSON. The test accuracy is
+computed outside plastax, with `jax.lax.conv_general_dilated` on the trained
+kernels, which also checks that the network is the convolution it claims to be.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from typing import Any
+
+import numpy as np
+from mnist_frameworks import batches, mnist
+
+
+def main() -> None:
+    """Train the network and print its timings, accuracy and kernel density."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--channels", type=int, nargs=2, default=(8, 16))
+    parser.add_argument("--batch", type=int, default=128)
+    parser.add_argument("--epochs", type=int, default=1)
+    parser.add_argument("--steps", type=int, default=None, help="stop after this many")
+    parser.add_argument("--lr", type=float, default=0.1)
+    parser.add_argument("--head", choices=("dense", "rows"), default="dense")
+    parser.add_argument("--prune", type=float, default=None, help="|w| under this")
+    parser.add_argument("--regrow", type=int, default=None, help="entries a step")
+    parser.add_argument("--layout", default="auto", help="the batched layout of rows")
+    args = parser.parse_args()
+
+    import jax
+    import jax.numpy as jnp
+
+    import plastax as px
+    import plastax.layers as pxl
+    from plastax.layers._growth import store_spans
+
+    grad = px.UnitField[np.float32]("grad")
+    seed = px.UnitField[np.float32]("seed")
+
+    class WeightedSum(px.policies.ForwardConnPolicy):
+        linear_input = px.ACTIVATION
+
+        def map(self, u: Any, dst: Any, src: Any, c: Any, cid: Any, g: Any) -> Any:
+            return c[px.WEIGHT, cid] * u[px.ACTIVATION, src]
+
+    class Sum(px.policies.ForwardUnitPolicy):
+        combine = px.monoid.sum_
+
+        def apply(self, u: Any, i: Any, g: Any, acc: Any) -> px.UnitWrite:
+            return px.UnitWrite.of((px.ACTIVATION, acc))
+
+    class ReluSum(px.policies.ForwardUnitPolicy):
+        combine = px.monoid.sum_
+
+        def apply(self, u: Any, i: Any, g: Any, acc: Any) -> px.UnitWrite:
+            return px.UnitWrite.of((px.ACTIVATION, jnp.maximum(acc, 0.0)))
+
+    class SendGrad(px.policies.BackwardConnPolicy):
+        linear_input = grad
+
+        def map(self, u: Any, src: Any, dst: Any, c: Any, cid: Any, g: Any) -> Any:
+            return c[px.WEIGHT, cid] * u[grad, dst]
+
+    class Grad(px.policies.BackwardUnitPolicy):
+        combine = px.monoid.sum_
+
+        def apply(self, u: Any, i: Any, g: Any, acc: Any) -> px.UnitWrite:
+            return px.UnitWrite.of((grad, acc + u[seed, i]))
+
+    class ReluGrad(px.policies.BackwardUnitPolicy):
+        combine = px.monoid.sum_
+
+        def apply(self, u: Any, i: Any, g: Any, acc: Any) -> px.UnitWrite:
+            on = (u[px.ACTIVATION, i] > 0.0).astype(jnp.float32)
+            return px.UnitWrite.of((grad, (acc + u[seed, i]) * on))
+
+    class Small:
+        """Removes a kernel entry of small magnitude, at every position."""
+
+        per = "weight"
+
+        def predicate(self, c: Any, cid: Any, g: Any) -> Any:
+            return jnp.abs(c[px.WEIGHT, cid]) < args.prune
+
+    class RandomEntries:
+        """Proposes random entries of the kernel; the free ones are grown at zero."""
+
+        proposer = "per_layer"
+        proposes = "weights"
+        proposals_per_proposer = 4 * (args.regrow or 1)
+        max_new_per_step = args.regrow
+        on_overflow = "drop"
+
+        def propose(self, u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+            return px.policies.WeightProposal(layer.random_weight(rng), rng.uniform())
+
+        def init(self, c: Any, cid: Any, g: Any) -> px.ConnWrite:
+            return px.ConnWrite.of((px.WEIGHT, 0.0))
+
+    structure: dict[str, Any] = {}
+    if args.prune is not None:
+        structure["prune"] = px.policies.Prune(conn=Small())
+    if args.regrow is not None:
+        structure["grow"] = px.policies.Grow(conn=RandomEntries())
+    conv = {
+        "forward": px.policies.Forward(unit=ReluSum()),
+        "backward": px.policies.Backward(unit=ReluGrad()),
+        **structure,
+    }
+    hint = px.Hint(format=px.Format.DENSE) if args.head == "dense" else None
+    c1, c2 = args.channels
+
+    class Cnn(pxl.Module):
+        def setup(self) -> None:
+            self.conv1 = pxl.Conv(c1, 3, stride=2, **conv)
+            self.conv2 = pxl.Conv(c2, 3, stride=2, **conv)
+            self.head = pxl.Dense(10, hint=hint)
+
+        def __call__(self, x: pxl.Units) -> pxl.Units:
+            return self.head(self.conv2(self.conv1(x)).flatten())
+
+    class Net(px.Network[None]):
+        topology = Cnn()
+        input_shape = (28, 28, 1)
+        forward = px.policies.Forward(conn=WeightedSum(), unit=Sum())
+        backward = px.policies.Backward(conn=SendGrad(), unit=Grad())
+        loss = px.policies.SoftmaxCrossEntropyLossPolicy(seed_field=seed)
+        optimizer = px.optim.sgd(args.lr, grad)
+        extra_unit_fields = (grad, seed)
+        batch_reduction = px.policies.MeanFloatFirstRest()
+
+    x_train, y_train, x_test, y_test = mnist()
+    xb, yb = batches(x_train, y_train, args.batch, args.epochs)
+    if args.steps is not None:
+        xb, yb = xb[: args.steps], yb[: args.steps]
+    static, state = Net.build(jax.random.key(0))
+    connections = int(sum((~np.asarray(b["dead"])).sum() for b in state.conns))
+    step = px.make_step(Net, static, batch_size=args.batch, layout=args.layout)
+    xs = jnp.asarray(xb).reshape(len(xb), args.batch, 28, 28, 1)
+    ys = jax.nn.one_hot(jnp.asarray(yb), 10, dtype=jnp.float32)
+
+    grown = jnp.int32(0)
+    start = time.perf_counter()
+    state = step(state, px.StepInputs(inputs=xs[0], targets=ys[0])).state
+    jax.block_until_ready(state.units["activation"])
+    first = time.perf_counter() - start
+    grown = grown + state.grown
+    start = time.perf_counter()
+    for k in range(1, len(xb)):
+        state = step(state, px.StepInputs(inputs=xs[k], targets=ys[k])).state
+        grown = grown + state.grown
+    jax.block_until_ready(state.units["activation"])
+    rest = time.perf_counter() - start
+
+    # Read the trained network back and run it as a pure function.
+    record = pxl.trace(Net.topology, {"x": Net.input_shape})
+    table = Net.policy_table()
+    layout = static.layout
+    assert layout is not None
+    in_store = {record.blocks[k].path: span for k, span in store_spans(record).items()}
+    store = np.asarray(state.shared["weight"])
+
+    def stored(layer: str, block: str, shape: tuple[int, ...]) -> np.ndarray:
+        first_weight, count = in_store[(layer, block)]
+        return store[first_weight : first_weight + count].reshape(shape)
+
+    def alive(layer: str, shape: tuple[int, ...]) -> np.ndarray:
+        """Which kernel entries still have a live use."""
+        first_weight, count = in_store[(layer, "weight")]
+        (run,) = layout.conn_runs[table.conn_paths.index((layer, "weight"))]
+        bucket = state.conns[run.bucket]
+        cut = slice(run.start, run.stop)
+        named = np.asarray(bucket["weight_index"])[cut] - first_weight
+        kept = ~np.asarray(bucket["dead"])[cut]
+        uses = np.bincount(named[kept], minlength=count)
+        return (uses > 0).reshape(shape)
+
+    def dense_or_rows(layer: str, block: str, shape: tuple[int, ...]) -> np.ndarray:
+        held = {b.path: k for k, b in enumerate(static.dense)}
+        if (layer, block) in held:
+            return np.asarray(state.dense[held[(layer, block)]]["weight"]).reshape(
+                shape
+            )
+        (run,) = layout.conn_runs[table.conn_paths.index((layer, block))]
+        bucket = state.conns[run.bucket]
+        cut = slice(run.start, run.stop)
+        units = layout.unit_runs[table.unit_paths.index((layer, "units"))]
+        values = np.zeros(shape, np.float32)
+        to = np.asarray(bucket["to_id"])[cut] - units[0]
+        weight = np.asarray(bucket["weight"])[cut]
+        if block == "weight":
+            source = layout.unit_runs[table.unit_paths.index(("conv2", "units"))]
+            values[to, np.asarray(bucket["from_id"])[cut] - source[0]] = weight
+        else:
+            values[to] = weight
+        return values
+
+    shapes = {"conv1": (3, 3, 1, c1), "conv2": (3, 3, c1, c2)}
+    kernels, masks, biases = {}, {}, {}
+    for layer, shape in shapes.items():
+        masks[layer] = alive(layer, shape)
+        kernels[layer] = stored(layer, "weight", shape) * masks[layer]
+        biases[layer] = stored(layer, "bias_weight", (shape[-1],))
+    features = 6 * 6 * c2
+    head_w = dense_or_rows("head", "weight", (10, features))
+    head_b = dense_or_rows("head", "bias_weight", (10,))
+
+    @jax.jit
+    def predict(x: Any) -> Any:
+        h = x.reshape(-1, 28, 28, 1)
+        for layer in ("conv1", "conv2"):
+            h = jax.lax.conv_general_dilated(
+                h,
+                jnp.asarray(kernels[layer]),
+                (2, 2),
+                "VALID",
+                dimension_numbers=("NHWC", "HWIO", "NHWC"),
+            )
+            h = jnp.maximum(h + jnp.asarray(biases[layer]), 0.0)
+        return jnp.argmax(h.reshape(h.shape[0], -1) @ head_w.T + head_b, axis=1)
+
+    accuracy = float((np.asarray(predict(jnp.asarray(x_test))) == y_test).mean())
+    steps = len(xb)
+    report = {
+        "device": str(jax.devices()[0]),
+        "channels": [c1, c2],
+        "head": args.head,
+        "batch": args.batch,
+        "steps": steps,
+        "connections": connections,
+        "shared_weights": static.num_shared,
+        "first_step_s": round(first, 3),
+        "ms_per_step": round(1000 * rest / max(steps - 1, 1), 3),
+        "test_accuracy": round(accuracy, 4),
+        "kernel_density": {
+            layer: round(float(mask.mean()), 4) for layer, mask in masks.items()
+        },
+        "regrown": int(grown),
+    }
+    print(json.dumps(report))
+
+
+if __name__ == "__main__":
+    main()

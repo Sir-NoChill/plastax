@@ -102,6 +102,7 @@ def sample(shape: tuple[int, ...]) -> np.ndarray:
 # --------------------------------------------------------------------------- #
 # The forward pass equals the same layer on rows
 # --------------------------------------------------------------------------- #
+@pytest.mark.serial
 @pytest.mark.parametrize("shape", [(4,), (3, 4), (2, 3, 4)])
 @pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize("bias", [False, True])
@@ -132,6 +133,7 @@ def test_a_dense_layer_among_layers_on_rows(which: int) -> None:
     )
 
 
+@pytest.mark.serial
 def test_a_unit_fed_by_a_dense_block_and_by_rows_gets_both() -> None:
     def call(module: Any, x: pxl.Units) -> pxl.Units:
         h = module.hidden(x)
@@ -154,6 +156,7 @@ def test_a_unit_fed_by_a_dense_block_and_by_rows_gets_both() -> None:
     np.testing.assert_allclose(outputs(net(DENSE), x), outputs(net(None), x), 1e-5)
 
 
+@pytest.mark.serial
 def test_a_handle_that_is_not_a_run_of_units_is_read_by_its_ids() -> None:
     def call(module: Any, x: pxl.Units) -> pxl.Units:
         y = module.units(shape=(3,))
@@ -202,6 +205,7 @@ PRODUCTS = {
 }
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("name", PRODUCTS)
 def test_the_product_is_the_sum_over_what_the_destinations_do_not_vary_along(
     name: str,
@@ -456,6 +460,7 @@ def test_gradients_through_a_dense_layer_among_layers_on_rows(which: int) -> Non
     same_units(units_after(net(DENSE), x, t), units_after(net(None), x, t))
 
 
+@pytest.mark.serial
 def test_the_gradient_at_a_hidden_unit_is_the_derivative_of_the_loss() -> None:
     w1, w2 = sample((3, 4)), sample((2, 3))
     x, t = sample((4,)), sample((2,))
@@ -559,6 +564,7 @@ def same_training(got: Any, want: Any) -> None:
         np.testing.assert_allclose(got[1][name], want[1][name], rtol=1e-3, atol=1e-5)
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("optimizer", OPTIMIZERS)
 @pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize("batch", [None, 5])
@@ -604,6 +610,7 @@ def test_a_dense_layer_keeps_its_optimizers_state_in_arrays_of_its_own() -> None
     assert not np.asarray(weight["opt/m"]).any()
 
 
+@pytest.mark.serial
 def test_adam_on_a_dense_layer_the_size_of_an_mnist_image_equals_optax() -> None:
     optax = pytest.importorskip("optax")
     w0 = (sample((10, 784)) * 0.05).astype(np.float32)

@@ -68,6 +68,31 @@ def pytest_configure(config: pytest.Config) -> None:
         "open_question(reason): tests behaviour the design document leaves undecided; "
         "written against a best guess",
     )
+    config.addinivalue_line(
+        "markers",
+        "serial: compares two float executions at a tight tolerance; run without -n",
+    )
+
+
+def _is_parallel(config: pytest.Config) -> bool:
+    """Whether this run uses pytest-xdist (the controller or a worker)."""
+    return bool(config.getoption("numprocesses", default=None)) or hasattr(
+        config, "workerinput"
+    )
+
+
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    """Skip the `serial` tests in a parallel run; they run in `-m serial`."""
+    if not _is_parallel(config):
+        return
+    skip = pytest.mark.skip(
+        reason="serial: run without -n (pytest tests/interface -m serial)"
+    )
+    for item in items:
+        if item.get_closest_marker("serial") is not None:
+            item.add_marker(skip)
 
 
 def pytest_ignore_collect(

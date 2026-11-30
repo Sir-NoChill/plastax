@@ -38,6 +38,10 @@ uv run pytest tests/interface -q -n 8                        # all of them, at t
 - Measured 2026-11-30 on 20 cores, with a warm compilation cache: all of the interface
   tests 44 s, 13 s with `-n 8` (12 and 16 processes are no faster); `layer-growth` 17 s, 8 s
   with `-n 8`; one new test file alone 2 to 3 s.
+- `@pytest.mark.serial` marks a test that compares two float executions at a tight
+  tolerance; the results shift slightly with the threads each process gets, so it can fail
+  under `-n`. A parallel run skips those tests. For a complete run, do both:
+  `uv run pytest tests/interface -q -n 8`, then `uv run pytest tests/interface -q -m serial`.
 
 ## Layout
 

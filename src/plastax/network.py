@@ -555,7 +555,8 @@ def _refuse_layer_policies(
     not run with the wrong policies:
 
     - a block of connections sent to units that reduce in two different ways;
-    - a layer's own growth;
+    - a layer's own growth, other than of connections by a rule that proposes
+      for the layer;
     - any layer policy in a network that grows connections of its own;
     - unit pruning on a layer of a network with no `unit_capacity`.
 
@@ -569,6 +570,7 @@ def _refuse_layer_policies(
     """
     # Imported here: plastax.layers imports this module.
     from plastax.layers import BuildError
+    from plastax.layers._growth import proposes_per_layer
     from plastax.layers._module import _show
     from plastax.layers._scope import SCOPED_PHASES, mixed
 
@@ -593,15 +595,22 @@ def _refuse_layer_policies(
     overrides = table.overrides()
     if not overrides:
         return
-    waits = {
-        "grow": (
-            "Growth that belongs to one layer, or a layer left out of the "
-            "network's growth, is not run yet (layer policies, stages 5 and 6)."
-        ),
-    }
+    # A layer's own connection growth is run for a rule that proposes for the
+    # layer. Every other difference in growth waits.
     groups: list[tuple[list[Any], str]] = [
-        ([o for o in overrides if o.phase == phase], reason)
-        for phase, reason in waits.items()
+        (
+            [
+                o
+                for o in overrides
+                if o.phase == "grow"
+                and not (o.kind == "connections" and proposes_per_layer(o.policy))
+            ],
+            "Growth that belongs to one layer is run for connections, with a "
+            'rule that proposes for the layer (`proposer = "per_layer"`). A rule '
+            "that scores, the growth of a layer's units, and a layer left out of "
+            "the network's growth are not run yet (layer policies, stages 5 and "
+            "6).",
+        )
     ]
     grow = cls.resolved().grow_conn
     if grow is not None:

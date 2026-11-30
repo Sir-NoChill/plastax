@@ -13,6 +13,7 @@ SMOKE: dict[str, tuple[str, ...]] = {
     "layer-growth": (
         "test_layer_view.py",
         "test_layer_growth_rules.py",
+        "test_layer_growth_scopes.py",
         "test_layer_phases.py",
         "test_layer_policies.py",
         "test_layout.py",

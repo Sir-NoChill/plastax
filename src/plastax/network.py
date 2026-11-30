@@ -564,8 +564,8 @@ def _refuse_layer_policies(
 
     - a block of connections sent to units that reduce in two different ways;
     - a layer's own growth, other than of connections by a rule that proposes
-      for the layer, and a layer's units left out of the network's growth of
-      units;
+      for the layer or scores its pairs, and a layer's units left out of the
+      network's growth of units;
     - any layer policy in a network that grows connections of its own, a
       layer's own growth rule included;
     - unit pruning on a layer of a network with no `unit_capacity`.
@@ -580,7 +580,7 @@ def _refuse_layer_policies(
     """
     # Imported here: plastax.layers imports this module.
     from plastax.layers import BuildError
-    from plastax.layers._growth import proposes_per_layer
+    from plastax.layers._growth import grows_per_layer
     from plastax.layers._module import _show
     from plastax.layers._scope import SCOPED_PHASES, mixed
 
@@ -606,22 +606,23 @@ def _refuse_layer_policies(
     if not overrides:
         return
     # A layer's own connection growth is run for a rule that proposes for the
-    # layer. Every other difference in growth waits. A block of connections
-    # does not inherit `grow`, so its override is always a rule of its own;
-    # only units can be left out of the network's growth.
+    # layer, or that scores. Every other difference in growth waits. A block
+    # of connections does not inherit `grow`, so its override is always a rule
+    # of its own; only units can be left out of the network's growth.
     groups: list[tuple[list[Any], str]] = [
         (
             [
                 o
                 for o in overrides
                 if o.phase == "grow"
-                and not (o.kind == "connections" and proposes_per_layer(o.policy))
+                and not (o.kind == "connections" and grows_per_layer(o.policy))
             ],
             "Growth that belongs to one layer is run for connections, with a "
-            'rule that proposes for the layer (`proposer = "per_layer"`). A rule '
-            "that scores, the growth of a layer's units, and a layer whose units "
-            "are left out of the network's growth of units are not run yet "
-            "(layer policies, stages 5 and 6).",
+            'rule that proposes for the layer (`proposer = "per_layer"`) or a '
+            "rule that scores the pairs of the layer's two ends. The growth of "
+            "a layer's units, and a layer whose units are left out of the "
+            "network's growth of units, are not run yet (layer policies, stages "
+            "5 and 6).",
         )
     ]
     # Beside the network's own growth no layer keeps a policy of its own, a

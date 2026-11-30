@@ -15,6 +15,7 @@ SMOKE: dict[str, tuple[str, ...]] = {
         "test_layer_growth_rules.py",
         "test_layer_growth_scopes.py",
         "test_layer_growth.py",
+        "test_deepr_hybrid.py",
         "test_layer_phases.py",
         "test_layer_policies.py",
         "test_layout.py",

@@ -1,9 +1,8 @@
 """What a layer's growth rule may say, checked when the network is built.
 
 Plan `plans/20261126T202354Z-layer-growth.md` (workspace root), L1, L6, L9 and stage 1.
-A layer's rule is a `ProposeAddConnPolicy` whose proposer is the layer. The growth
-itself is not run yet, so a rule that passes these checks is still refused, as not
-built.
+A layer's rule is a `ProposeAddConnPolicy` whose proposer is the layer. A rule that
+passes these checks builds; what it then grows is in `test_layer_growth.py`.
 """
 
 from __future__ import annotations
@@ -82,11 +81,13 @@ def refusal(grow: Any) -> str:
     return str(refused.value)
 
 
-def test_a_rule_a_layer_can_run_is_refused_only_as_not_built() -> None:
-    message = refusal(Regrow())
+def builds(grow: Any) -> bool:
+    static, _ = network(grow=px.policies.Grow(conn=grow)).build(KEY)
+    return static.layout is not None
 
-    assert "Growth that belongs to one layer" in message
-    assert "a layer cannot run" not in message
+
+def test_a_rule_a_layer_can_run_builds() -> None:
+    assert builds(Regrow())
 
 
 @pytest.mark.parametrize("proposer", [None, "per_unit", "per_connection", "global"])
@@ -165,7 +166,7 @@ def test_an_attribute_a_layer_reads_has_to_have_a_value_it_takes(
     ],
 )
 def test_the_attributes_a_layer_reads_are_accepted(attributes: dict[str, Any]) -> None:
-    assert "a layer cannot run" not in refusal(rule(**attributes))
+    assert builds(rule(**attributes))
 
 
 def test_every_problem_of_every_layer_is_listed_once() -> None:

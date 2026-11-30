@@ -3,8 +3,8 @@
 Plan `plans/20261126T202354Z-layer-growth.md` (workspace root), L5, L8 and stage 2. A
 layer given a growth rule has one run of slots and two populations, the units of its
 two handles. A layer whose connections could not stay in one run is refused when the
-network is materialized. `Network.build` still refuses any layer's growth as not run,
-so these tests materialize the record themselves.
+network is materialized. These tests materialize the record themselves, so that a
+layer `Network.build` would refuse for another reason can still be read.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ def network(topology: pxl.Module, **attributes: Any) -> type[px.Network[None]]:
 
 
 def materialized(net: type[px.Network[None]]) -> px.NetworkStatic:
-    """The static configuration, past the refusal of growth that is not run."""
+    """The static configuration, from the record and not from `Network.build`."""
     record = pxl.trace(net.topology, {"x": net.input_shape})
     static, _ = pxl.materialize(record, net, KEY, globals_=None, capacity_align=64)
     return static

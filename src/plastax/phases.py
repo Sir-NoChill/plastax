@@ -155,7 +155,7 @@ def build_phases[GS](
     Topological forward walks buckets 1..L (Python loop, static slices);
     backward walks L..1; pipeline is the 1-bucket flat sweep. Phase order:
     forward, loss, backward, update_unit, update_conn, prune_unit, prune_conn,
-    add_unit, add_conn, reset_global.
+    add_unit, the growth of each layer that has a rule, add_conn, reset_global.
 
     Type Args:
         GS: the user's global-state pytree, opaque to the framework.
@@ -226,6 +226,11 @@ def build_phases[GS](
         )
     if net.resolved().grow_unit is not None:
         phases.append(build_add_unit_phase(net, static))
+    if scopes.grow_conn:
+        # Imported here: plastax.layer_growth imports this module.
+        from plastax.layer_growth import build_layer_growth_phase
+
+        phases.append(build_layer_growth_phase(net, static))
     if net.resolved().grow_conn is not None:
         # build_add_conn_phase folds the interval into its own trigger gate.
         phases.append(
@@ -326,6 +331,11 @@ def build_batched_phases[GS](
         structural.append(build_prune_conn_phase(net, static))
     if net.resolved().grow_unit is not None:
         structural.append(build_add_unit_phase(net, static))
+    if scopes.grow_conn:
+        # Imported here: plastax.layer_growth imports this module.
+        from plastax.layer_growth import build_layer_growth_phase
+
+        structural.append(build_layer_growth_phase(net, static))
     if net.resolved().grow_conn is not None:
         structural.append(
             build_add_conn_phase(

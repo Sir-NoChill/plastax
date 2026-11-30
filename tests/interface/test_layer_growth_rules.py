@@ -197,20 +197,60 @@ def test_every_problem_of_every_layer_is_listed_once() -> None:
     assert message.count("Remove the attribute.") == 1
 
 
-def test_a_scoring_rule_on_a_layer_is_passed_over() -> None:
-    class Score:
-        max_level_gap = 3
+class Scores:
+    """A scoring rule a layer can run: the best two pairs a step."""
 
-        def score(self, u: Any, src: Any, dst: Any, g: Any) -> Any:
-            return jnp.float32(1.0)
+    on_overflow = "drop"
+    max_new_per_step = 2
 
-        def init(self, u: Any, src: Any, dst: Any, g: Any) -> px.ConnWrite:
-            return px.ConnWrite.of((px.WEIGHT, 0.0))
+    def score(self, u: Any, src: Any, dst: Any, g: Any) -> Any:
+        return jnp.float32(1.0)
 
-    message = refusal(Score())
+    def init(self, u: Any, src: Any, dst: Any, g: Any) -> px.ConnWrite:
+        return px.ConnWrite.of((px.WEIGHT, 0.0))
 
-    assert "a layer cannot run" not in message
-    assert "Growth that belongs to one layer" in message
+
+def scoring(**attributes: Any) -> Any:
+    body = {**vars(Scores), **attributes}
+    kept = {k: v for k, v in body.items() if v is not None and k != "__dict__"}
+    return type("Scores", (), kept)()
+
+
+def test_a_scoring_rule_a_layer_can_run_builds() -> None:
+    assert builds(Scores())
+
+
+@pytest.mark.parametrize(
+    ("attributes", "said", "advice"),
+    [
+        ({"on_overflow": None}, "on_overflow is 'flag'", '`on_overflow = "drop"`'),
+        (
+            {"max_new_per_step": None},
+            'selection is "top_k" with no max_new_per_step',
+            "not one the attribute takes",
+        ),
+        (
+            {"candidates": "shortlist"},
+            "candidates is 'shortlist'",
+            "A shortlist is for",
+        ),
+        ({"shortlist_size": 4}, "sets shortlist_size", "A shortlist is for"),
+        ({"importance": lambda self, u, i, g: 1.0}, "sets importance", "shortlist"),
+        ({"max_level_gap": 3}, "sets max_level_gap", "window by level"),
+        ({"max_new_per_level": 3}, "sets max_new_per_level", "`max_new_per_step` caps"),
+    ],
+)
+def test_what_a_layers_scoring_rule_may_not_say(
+    attributes: dict[str, Any], said: str, advice: str
+) -> None:
+    message = refusal(scoring(**attributes))
+
+    assert "Net has a growth rule on a layer that a layer cannot run." in message
+    assert f"grow     Scores   {said}" in message and advice in message
+
+
+def test_a_scoring_rule_with_selection_all_needs_no_number() -> None:
+    assert builds(scoring(selection="all", max_new_per_step=None))
 
 
 def test_the_layers_proposer_is_not_one_of_the_networks_own_rule() -> None:

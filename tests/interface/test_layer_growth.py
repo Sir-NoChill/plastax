@@ -476,3 +476,102 @@ def test_ids_with_gaps_have_only_themselves_as_members() -> None:
     inside = np.asarray(member((2, 7, 9), jnp.arange(12, dtype=jnp.int32)))
 
     assert np.flatnonzero(inside).tolist() == [2, 7, 9]
+
+
+# --------------------------------------------------------------------------- #
+# A rule that scores: every pair of the layer's two ends
+# --------------------------------------------------------------------------- #
+class HighIds:
+    """Scores a pair by its ids, the highest source first, then the destination."""
+
+    on_overflow = "drop"
+    selection = "top_k"
+    max_new_per_step = 2
+    dedupe_live = True
+
+    def score(self, u: Any, src: Any, dst: Any, g: Any) -> Any:
+        return (10 * src + dst).astype(jnp.float32)
+
+    def init(self, u: Any, src: Any, dst: Any, g: Any) -> px.ConnWrite:
+        return px.ConnWrite.of((px.WEIGHT, 0.5))
+
+
+def test_a_scoring_rule_grows_the_best_pairs_the_layer_does_not_have() -> None:
+    built = Built(refilling(grow=grow(HighIds())))
+    weights = built.rows("middle")
+    ends = zip(
+        built.rows("middle", "from_id"),
+        built.rows("middle", "to_id"),
+        weights,
+        strict=True,
+    )
+    absent = [(int(s), int(d)) for s, d, w in ends if w < 0]
+    assert len(absent) > 2
+
+    built.step()
+
+    best = sorted(absent, key=lambda pair: 10 * pair[0] + pair[1], reverse=True)[:2]
+    assert built.grown == [2]
+    assert set(built.pairs("middle")) == (set(ALL_PAIRS) - set(absent)) | set(best)
+
+
+def test_a_scoring_rule_with_selection_all_fills_every_free_slot() -> None:
+    everything = rule(HighIds, selection="all", max_new_per_step=None)
+    built = Built(refilling(grow=grow(everything)))
+    negative = int((built.rows("middle") < 0).sum())
+
+    built.step()
+
+    assert built.grown == [negative] and built.pairs("middle") == ALL_PAIRS
+
+
+def test_a_scoring_rule_without_dedupe_live_grows_a_pair_it_has() -> None:
+    again = rule(HighIds, dedupe_live=False)
+    built = Built(network(three_layers(grow=grow(again), capacity=20))).step()
+
+    # The two best of all twelve pairs, whether the layer has them or not.
+    assert built.grown == [2]
+    assert built.pairs("middle").count((8, 11)) == 2
+    assert built.pairs("middle").count((8, 10)) == 2
+
+
+def test_a_score_reads_the_units_of_the_step() -> None:
+    class Active(HighIds):
+        """Grows from the source that is most active, to each destination."""
+
+        dedupe_live = False
+        max_new_per_step = 3
+
+        def score(self, u: Any, src: Any, dst: Any, g: Any) -> Any:
+            return jnp.abs(u[px.ACTIVATION, src])
+
+    built = Built(network(three_layers(grow=grow(Active()), capacity=20))).step()
+
+    activation = np.abs(np.asarray(built.state.units["activation"])[5:9])
+    loudest = 5 + int(activation.argmax())
+    assert built.grown == [3]
+    # Equal scores are taken in the order of the grid: the destinations ascending.
+    assert [built.pairs("middle").count((loudest, d)) for d in (9, 10, 11)] == [2] * 3
+
+
+def test_a_score_of_minus_infinity_vetoes_a_pair() -> None:
+    class OneSource(HighIds):
+        selection = "all"
+        max_new_per_step = None
+        dedupe_live = False
+
+        def score(self, u: Any, src: Any, dst: Any, g: Any) -> Any:
+            return jnp.where(src == 6, jnp.float32(1.0), jnp.float32(-jnp.inf))
+
+    built = Built(network(three_layers(grow=grow(OneSource()), capacity=20))).step()
+
+    assert built.grown == [3]
+    assert [built.pairs("middle").count((6, d)) for d in (9, 10, 11)] == [2] * 3
+
+
+def test_a_scoring_rule_fires_on_its_trigger_and_under_a_batch() -> None:
+    sometimes = rule(HighIds, dedupe_live=False, trigger=("every", 2))
+    net = network(three_layers(grow=grow(sometimes), capacity=20))
+
+    assert Built(net).step(4).grown == [2, 0, 2, 0]
+    assert Built(net, batch=2).step(4).grown == [2, 0, 2, 0]

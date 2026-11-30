@@ -932,7 +932,8 @@ class GrowAnywhere(px.policies.ScoreAddConnPolicy[None]):
         return px.ConnWrite.of((px.WEIGHT, 0.0))
 
 
-def test_growth_that_belongs_to_one_layer_is_still_refused() -> None:
+def test_a_layers_growth_rule_has_to_say_it_drops_what_does_not_fit() -> None:
+    # What a layer's growth does when it runs is in `test_layer_growth.py`.
     net = network(three_layers(grow=px.policies.Grow(conn=GrowAnywhere())))
 
     with pytest.raises(BuildError) as refused:
@@ -940,8 +941,7 @@ def test_growth_that_belongs_to_one_layer_is_still_refused() -> None:
 
     message = str(refused.value)
     assert "middle.weight  (connections)" in message
-    assert "GrowAnywhere" in message and "the network has none" in message
-    assert "Growth that belongs to one layer" in message
+    assert "GrowAnywhere" in message and "on_overflow is 'flag'" in message
 
 
 # --------------------------------------------------------------------------- #

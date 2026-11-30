@@ -119,6 +119,8 @@ def network(topology_: pxl.Module, **fields: Any) -> type[px.Network[None]]:
         optimizer = fields.pop("optimizer", None)
         update = fields.pop("update", None)
         prune = fields.pop("prune", None)
+        grow = fields.pop("grow", None)
+        unit_capacity = fields.pop("unit_capacity", None)
         extra_unit_fields = (GRAD, SEEN)
 
     assert not fields
@@ -318,8 +320,150 @@ def test_the_table_prints_as_markdown_with_one_row_per_differing_block() -> None
         "_SGDUpdateConn",
     ]
     assert cells[3][:5] == ["(network)", "units", "Summed", "-", "-"]
-    # `.` is the network's policy. `first` differs nowhere and has no row.
-    assert cells[4:] == [["middle.weight", "connections", ".", ".", "Decay", ".", "."]]
+    # `.` is the network's policy. `first` differs nowhere and has no row. The
+    # growth of connections is not inherited, so that cell is `-`, not `.`.
+    assert cells[4:] == [["middle.weight", "connections", ".", ".", "Decay", ".", "-"]]
+
+
+# --------------------------------------------------------------------------- #
+# The growth of connections: the one phase a layer does not inherit
+# --------------------------------------------------------------------------- #
+class Anywhere:
+    """A rule for the network: each unit proposes a connection."""
+
+    proposals_per_proposer = 1
+    max_new_per_level = 1
+
+    def propose(
+        self, u: px.UnitView, i: px.UnitIdx, j: Any, g: Any, rng: Any
+    ) -> px.policies.Proposal:
+        return px.policies.Proposal(src=i, dst=i, score=rng.uniform())
+
+    def init(
+        self, u: px.UnitView, src: px.UnitIdx, dst: px.UnitIdx, g: Any
+    ) -> px.ConnWrite:
+        return px.ConnWrite.of((px.WEIGHT, 0.0))
+
+
+class Regrow:
+    """A rule for one layer: random pairs of the layer's two ends."""
+
+    proposer = "per_layer"
+    proposals_per_proposer = 4
+    on_overflow = "drop"
+
+    def propose(
+        self, u: px.UnitView, layer: px.LayerView, j: Any, g: Any, rng: Any
+    ) -> px.policies.Proposal:
+        return px.policies.Proposal(
+            src=layer.random_source(rng),
+            dst=layer.random_destination(rng),
+            score=rng.uniform(),
+        )
+
+    def init(
+        self, u: px.UnitView, src: px.UnitIdx, dst: px.UnitIdx, g: Any
+    ) -> px.ConnWrite:
+        return px.ConnWrite.of((px.WEIGHT, 0.0))
+
+
+def test_a_layer_that_says_nothing_has_no_growth_in_a_network_that_grows() -> None:
+    anywhere = Anywhere()
+    net = network(two_layers(bias=False), grow=px.policies.Grow(conn=anywhere))
+    table = net.policy_table()
+
+    assert table.network_conns.grow is anywhere
+    assert block(net, "first", "weight").grow is None
+    assert block(net, "middle", "weight").grow is None
+    assert table.overrides() == []
+
+
+def test_a_layer_given_a_growth_rule_has_its_own() -> None:
+    anywhere, regrow = Anywhere(), Regrow()
+    topology = two_layers(bias=False, grow=px.policies.Grow(conn=regrow))
+
+    for network_grow in (None, px.policies.Grow(conn=anywhere)):
+        net = network(topology, grow=network_grow)
+        table = net.policy_table()
+        found = [(o.path, o.kind, o.phase, o.policy) for o in table.overrides()]
+
+        assert block(net, "middle", "weight").grow is regrow
+        assert block(net, "first", "weight").grow is None
+        assert found == [(("middle", "weight"), "connections", "grow", regrow)]
+
+
+def test_grow_none_on_a_layer_says_the_same_as_saying_nothing() -> None:
+    grow = px.policies.Grow(conn=Anywhere())
+    silent = network(two_layers(bias=False), grow=grow).policy_table()
+    closed = network(two_layers(bias=False, grow=None), grow=grow).policy_table()
+
+    assert closed.conns == silent.conns
+    assert closed.overrides() == []
+    assert str(closed) == str(silent)
+
+
+def test_the_bias_of_a_dense_has_no_growth_and_is_not_an_override() -> None:
+    net = network(two_layers(), grow=px.policies.Grow(conn=Anywhere()))
+    table = net.policy_table()
+
+    assert block(net, "middle", "bias_weight").grow is None
+    assert table.overrides() == []
+    # Nothing differs, so the table has the network's two rows and no other.
+    assert len(str(table).splitlines()) == 4
+    # Not left out of anything: the network builds, as it does without a bias.
+    net.build(KEY)
+
+
+def test_a_layers_own_rule_is_an_override_also_when_it_is_the_networks() -> None:
+    # The two forms are separate: the layer's rule would run for the layer,
+    # beside the network's.
+    regrow = Regrow()
+    net = network(two_layers(bias=False, grow=px.policies.Grow(conn=regrow)))
+    table = net.policy_table()
+    row = str(table).splitlines()[-1]
+
+    assert [o.phase for o in table.overrides()] == ["grow"]
+    assert [cell.strip() for cell in row.strip("|").split("|")] == [
+        "middle.weight",
+        "connections",
+        ".",
+        ".",
+        ".",
+        ".",
+        "Regrow",
+    ]
+
+
+def test_the_growth_of_units_is_still_inherited() -> None:
+    class Spawn(px.policies.AddUnitPolicy):
+        def spawn(self, u: px.UnitView, i: px.UnitIdx, g: Any) -> jax.Array:
+            return jnp.bool_(False)
+
+        def init(
+            self, u: px.UnitView, parent: px.UnitIdx, child: px.UnitIdx, g: Any
+        ) -> px.UnitWrite:
+            return px.UnitWrite.of((px.ACTIVATION, 0.0))
+
+    spawn = Spawn()
+    net = network(two_layers(), grow=px.policies.Grow(unit=spawn), unit_capacity=64)
+
+    assert block(net, "first", "units").grow is spawn
+    assert net.policy_table().overrides() == []
+
+
+def test_a_layers_rule_beside_the_networks_own_growth_is_refused() -> None:
+    net = network(
+        two_layers(bias=False, grow=px.policies.Grow(conn=Regrow())),
+        grow=px.policies.Grow(conn=Anywhere()),
+    )
+
+    with pytest.raises(pxl.BuildError) as refused:
+        net.build(KEY)
+
+    message = str(refused.value)
+    assert "middle.weight  (connections)" in message
+    assert "grow     Regrow   the network has Anywhere" in message
+    assert "Net grows connections of its own (Anywhere)" in message
 
 
 # --------------------------------------------------------------------------- #

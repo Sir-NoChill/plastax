@@ -219,3 +219,88 @@ def test_the_layers_proposer_is_not_one_of_the_networks_own_rule() -> None:
 
     assert 'Net.grow.conn.proposer is "per_layer"' in message
     assert "Give the rule to that layer" in message
+
+
+# --------------------------------------------------------------------------- #
+# What a layer's rule proposes, found by `Net.faults()` before anything is built
+# --------------------------------------------------------------------------- #
+
+
+def faults(grow: Any) -> list[pxl.Fault]:
+    return network(grow=px.policies.Grow(conn=grow)).faults()
+
+
+def proposing(body: Any) -> Any:
+    return rule(propose=lambda self, u, layer, j, g, rng: body(u, layer, j, g, rng))
+
+
+def test_a_sound_rule_has_no_fault() -> None:
+    assert faults(Regrow()) == []
+
+
+def test_propose_is_given_a_view_of_its_own_layer() -> None:
+    seen: list[px.LayerView] = []
+
+    def body(u: Any, layer: px.LayerView, j: Any, g: Any, rng: Any) -> Any:
+        seen.append(layer)
+        return px.policies.Proposal(
+            layer.random_source(rng), layer.random_destination(rng), rng.uniform()
+        )
+
+    assert faults(proposing(body)) == []
+    (layer,) = seen
+    # `middle` reads the four units of `first` (ids 5 to 8) and makes three.
+    assert (layer.num_sources, layer.num_destinations) == (4, 3)
+    assert int(layer.source(jnp.int32(0))) == 5
+    assert int(layer.destination(jnp.int32(0))) == 9
+
+
+def test_a_propose_that_raises_is_a_fault() -> None:
+    def body(u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+        return layer.sources
+
+    (fault,) = faults(proposing(body))
+
+    assert (fault.kind, fault.where) == ("trace", "middle.weight, grow")
+    assert fault.policy == "Regrow.propose"
+    assert "AttributeError" in fault.message
+
+
+def test_a_propose_that_returns_no_proposal_is_a_fault() -> None:
+    def body(u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+        return layer.random_source(rng), layer.random_destination(rng)
+
+    (fault,) = faults(proposing(body))
+
+    assert (fault.kind, fault.where) == ("proposal", "middle.weight, grow")
+    assert "returns  tuple" in fault.message
+    assert "px.policies.Proposal(src=, dst=, score=)" in fault.message
+
+
+def test_a_proposal_is_two_units_and_a_float() -> None:
+    def body(u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+        return px.policies.Proposal(
+            src=rng.uniform(), dst=jnp.zeros(2, jnp.int32), score=jnp.int32(1)
+        )
+
+    found = faults(proposing(body))
+
+    assert [f.kind for f in found] == ["proposal"] * 3
+    assert "proposes as `src`  one value of float32" in found[0].message
+    assert "proposes as `dst`  an array of shape (2,) of int32" in found[1].message
+    assert "proposes as `score`  one value of int32" in found[2].message
+
+
+def test_a_rule_that_is_not_a_layers_is_not_traced() -> None:
+    def propose(self: Any, u: Any, i: Any, j: Any, g: Any, rng: Any) -> Any:
+        raise AssertionError("called")
+
+    assert faults(rule(proposer="per_unit", propose=propose)) == []
+
+
+def test_a_fault_in_propose_stops_the_build() -> None:
+    def body(u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+        return None
+
+    with pytest.raises(BuildError, match="Net has 1 fault in its policies"):
+        network(grow=px.policies.Grow(conn=proposing(body))).build(KEY)

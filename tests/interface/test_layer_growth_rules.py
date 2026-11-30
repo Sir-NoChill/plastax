@@ -1,0 +1,221 @@
+"""What a layer's growth rule may say, checked when the network is built.
+
+Plan `plans/20261126T202354Z-layer-growth.md` (workspace root), L1, L6, L9 and stage 1.
+A layer's rule is a `ProposeAddConnPolicy` whose proposer is the layer. The growth
+itself is not run yet, so a rule that passes these checks is still refused, as not
+built.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import pytest
+
+import plastax as px
+import plastax.layers as pxl
+from plastax.layers import BuildError, Dense, Units
+
+KEY = jax.random.key(0)
+
+
+class WeightedSum:
+    combine = px.monoid.sum_
+
+    def map(self, u: Any, dst: Any, src: Any, c: Any, cid: Any, g: Any) -> Any:
+        return c[px.WEIGHT, cid] * u[px.ACTIVATION, src]
+
+    def apply(self, u: Any, i: Any, g: Any, acc: Any) -> px.UnitWrite:
+        return px.UnitWrite.of((px.ACTIVATION, acc))
+
+
+class Regrow:
+    """A layer's rule as the plan writes it: random pairs of the layer's ends."""
+
+    proposer = "per_layer"
+    proposals_per_proposer = 4
+    on_overflow = "drop"
+
+    def propose(
+        self, u: Any, layer: px.LayerView, j: Any, g: Any, rng: Any
+    ) -> px.policies.Proposal:
+        return px.policies.Proposal(
+            src=layer.random_source(rng),
+            dst=layer.random_destination(rng),
+            score=rng.uniform(),
+        )
+
+    def init(self, u: Any, src: Any, dst: Any, g: Any) -> px.ConnWrite:
+        return px.ConnWrite.of((px.WEIGHT, 0.0))
+
+
+def rule(**attributes: Any) -> Any:
+    """`Regrow` with attributes set or, given `None`, removed."""
+    body = {**vars(Regrow), **attributes}
+    kept = {k: v for k, v in body.items() if v is not None and k != "__dict__"}
+    return type("Regrow", (), kept)()
+
+
+def network(*, network_grow: Any = None, **middle: Any) -> type[px.Network[None]]:
+    class Topology(pxl.Module):
+        def setup(self) -> None:
+            self.first = Dense(4, bias=False)
+            self.middle = Dense(3, bias=False, **middle)
+
+        def __call__(self, x: Units) -> Units:
+            return self.middle(self.first(x))
+
+    attributes = {
+        "topology": Topology(),
+        "input_shape": (5,),
+        "forward": WeightedSum(),
+        "grow": network_grow,
+    }
+    return type("Net", (px.Network,), attributes)
+
+
+def refusal(grow: Any) -> str:
+    with pytest.raises(BuildError) as refused:
+        network(grow=px.policies.Grow(conn=grow)).build(KEY)
+    return str(refused.value)
+
+
+def test_a_rule_a_layer_can_run_is_refused_only_as_not_built() -> None:
+    message = refusal(Regrow())
+
+    assert "Growth that belongs to one layer" in message
+    assert "a layer cannot run" not in message
+
+
+@pytest.mark.parametrize("proposer", [None, "per_unit", "per_connection", "global"])
+def test_a_layers_rule_proposes_for_the_layer(proposer: str | None) -> None:
+    message = refusal(rule(proposer=proposer))
+
+    assert "Net has a growth rule on a layer that a layer cannot run." in message
+    assert "middle.weight  (connections)" in message
+    assert f"grow     Regrow   proposer is {proposer or 'per_unit'!r}" in message
+    assert 'set `proposer = "per_layer"`' in message and "px.LayerView" in message
+
+
+def test_a_layers_propose_takes_the_layer() -> None:
+    def propose(self: Any, u: Any, j: Any, g: Any, rng: Any) -> Any:
+        raise AssertionError
+
+    message = refusal(rule(propose=propose))
+
+    assert "propose takes 4 arguments after self" in message
+    assert "propose(self, u, layer, j, g, rng)" in message
+
+
+@pytest.mark.parametrize("overflow", [None, "flag", "error"])
+def test_a_layers_rule_says_it_drops_what_does_not_fit(overflow: str | None) -> None:
+    message = refusal(rule(on_overflow=overflow))
+
+    assert f"grow     Regrow   on_overflow is {overflow or 'flag'!r}" in message
+    assert 'set `on_overflow = "drop"`' in message
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value", "advice"),
+    [
+        ("max_level_gap", 1, "takes the place of the window by level"),
+        ("direction", "deeper", "takes the place of the window by level"),
+        ("allow_self_loops", False, "takes the place of the window by level"),
+        ("max_new_per_level", 4, "`max_new_per_step` caps"),
+        ("level_cap_scope", "step", "`max_new_per_step` caps"),
+    ],
+)
+def test_an_attribute_that_places_growth_by_level_is_refused(
+    attribute: str, value: object, advice: str
+) -> None:
+    message = refusal(rule(**{attribute: value}))
+
+    assert f"grow     Regrow   sets {attribute}" in message
+    assert advice in message and "Remove the attribute." in message
+
+
+@pytest.mark.parametrize(
+    ("attributes", "said"),
+    [
+        ({"proposals_per_proposer": 0}, "proposals_per_proposer is 0"),
+        ({"selection": "best"}, "selection is 'best'"),
+        ({"selection": "top_k"}, 'selection is "top_k" with no max_new_per_step'),
+        ({"selection": "threshold"}, "with no threshold(g) method"),
+        ({"max_new_per_step": 0}, "max_new_per_step is 0"),
+        ({"trigger": ("every", 0)}, "trigger is ('every', 0)"),
+        ({"trigger": "when"}, "trigger is 'when' with no when(g) method"),
+        ({"dedupe_live": 1}, "dedupe_live is 1, not a bool"),
+    ],
+)
+def test_an_attribute_a_layer_reads_has_to_have_a_value_it_takes(
+    attributes: dict[str, Any], said: str
+) -> None:
+    assert said in refusal(rule(**attributes))
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        {"selection": "top_k", "max_new_per_step": 2},
+        {"selection": "threshold", "threshold": lambda self, g: 0.5},
+        {"trigger": ("every", 3), "dedupe_live": True, "dedupe_step": True},
+        {"trigger": "when", "when": lambda self, g: True},
+    ],
+)
+def test_the_attributes_a_layer_reads_are_accepted(attributes: dict[str, Any]) -> None:
+    assert "a layer cannot run" not in refusal(rule(**attributes))
+
+
+def test_every_problem_of_every_layer_is_listed_once() -> None:
+    class Topology(pxl.Module):
+        def setup(self) -> None:
+            bad = rule(on_overflow="flag", max_level_gap=2, direction="deeper")
+            self.first = Dense(4, bias=False, grow=px.policies.Grow(conn=bad))
+            self.middle = Dense(
+                3, bias=False, grow=px.policies.Grow(conn=rule(on_overflow=None))
+            )
+
+        def __call__(self, x: Units) -> Units:
+            return self.middle(self.first(x))
+
+    net = type(
+        "Net",
+        (px.Network,),
+        {"topology": Topology(), "input_shape": (5,), "forward": WeightedSum()},
+    )
+    with pytest.raises(BuildError) as refused:
+        net.build(KEY)
+    message = str(refused.value)
+
+    assert message.count("first.weight  (connections)") == 1
+    assert message.count("middle.weight  (connections)") == 1
+    assert message.count("on_overflow is 'flag'") == 2
+    assert message.count('set `on_overflow = "drop"`') == 1
+    assert message.count("Remove the attribute.") == 1
+
+
+def test_a_scoring_rule_on_a_layer_is_passed_over() -> None:
+    class Score:
+        max_level_gap = 3
+
+        def score(self, u: Any, src: Any, dst: Any, g: Any) -> Any:
+            return jnp.float32(1.0)
+
+        def init(self, u: Any, src: Any, dst: Any, g: Any) -> px.ConnWrite:
+            return px.ConnWrite.of((px.WEIGHT, 0.0))
+
+    message = refusal(Score())
+
+    assert "a layer cannot run" not in message
+    assert "Growth that belongs to one layer" in message
+
+
+def test_the_layers_proposer_is_not_one_of_the_networks_own_rule() -> None:
+    with pytest.raises(TypeError) as refused:
+        network(network_grow=px.policies.Grow(conn=rule(max_new_per_level=1)))
+    message = str(refused.value)
+
+    assert 'Net.grow.conn.proposer is "per_layer"' in message
+    assert "Give the rule to that layer" in message

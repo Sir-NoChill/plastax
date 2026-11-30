@@ -140,11 +140,15 @@ def run_plastax(args: argparse.Namespace, xb: Any, yb: Any) -> dict[str, Any]:
         "backward": px.policies.Backward(unit=ReluGrad()),
     }
 
+    # "dense" runs every layer as one tensor product; "rows" stores each as
+    # connection rows, which `--layout` then picks the batched product for.
+    hint = px.Hint(format=px.Format.DENSE) if args.format == "dense" else None
+
     class Mlp(pxl.Module):
         def setup(self) -> None:
             for k, width in enumerate(args.hidden):
-                setattr(self, f"hidden{k}", pxl.Dense(width, **relu))
-            self.head = pxl.Dense(10)
+                setattr(self, f"hidden{k}", pxl.Dense(width, hint=hint, **relu))
+            self.head = pxl.Dense(10, hint=hint)
 
         def __call__(self, x: pxl.Units) -> pxl.Units:
             for k in range(len(args.hidden)):
@@ -200,6 +204,14 @@ def run_plastax(args: argparse.Namespace, xb: Any, yb: Any) -> dict[str, Any]:
         matrix = np.zeros((rows[1] - rows[0], source[1] - source[0]), np.float32)
         bias = np.zeros(rows[1] - rows[0], np.float32)
         for block, first_source in (("weight", source[0]), ("bias_weight", None)):
+            held = [k for k, b in enumerate(static.dense) if b.path == (layer, block)]
+            if held:
+                # A dense block: its weights are the matrix, or the bias.
+                values = np.asarray(state.dense[held[0]]["weight"])
+                if first_source is None:
+                    bias[:] = values
+                else:
+                    matrix[:] = values
             for run in layout.conn_runs[table.conn_paths.index((layer, block))]:
                 bucket = state.conns[run.bucket]
                 cut = slice(run.start, run.stop)
@@ -212,13 +224,14 @@ def run_plastax(args: argparse.Namespace, xb: Any, yb: Any) -> dict[str, Any]:
         weights.append((matrix, bias))
         source = rows
     connections = sum(int((~np.asarray(b["dead"])).sum()) for b in state.conns)
+    connections += sum(int(np.prod(b.weight_shape)) for b in static.dense)
     return {
         "device": str(jax.devices()[0]),
         "first": first,
         "rest": rest,
         "weights": weights,
         "parameters": connections,
-        "layout": args.layout,
+        "layout": args.layout if args.format == "rows" else "dense",
     }
 
 
@@ -333,6 +346,12 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--lr", type=float, default=0.1)
     parser.add_argument("--layout", default="auto", help="plastax: the batched layout")
+    parser.add_argument(
+        "--format",
+        choices=("rows", "dense"),
+        default="rows",
+        help="plastax: connection rows, or every layer hinted px.Format.DENSE",
+    )
     parser.add_argument(
         "--phases",
         choices=("full", "backward", "forward"),

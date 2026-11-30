@@ -70,8 +70,41 @@ def subscripts_of(block: DenseBlock) -> str:
     return f"{x},{w}->{kept}"
 
 
+_GRIDS = {1: "W", 2: "HW", 3: "DHW"}
+
+
+def _convolve(block: DenseBlock, w: Array, x: Array) -> Array:
+    """Compute a block that is a convolution, for one sample.
+
+    Args:
+        block: The block, whose `conv` is set.
+        w: The kernel, `kernel + (channels, features)`.
+        x: The input grid with its channels last.
+
+    Returns:
+        The output grid with its features last.
+    """
+    conv = block.conv
+    assert conv is not None
+    grid = _GRIDS[len(conv.stride)]
+    out = jax.lax.conv_general_dilated(
+        x[None],
+        w,
+        conv.stride,
+        conv.padding,
+        rhs_dilation=conv.dilation,
+        dimension_numbers=(f"N{grid}C", f"{grid}IO", f"N{grid}C"),
+    )
+    return out[0]
+
+
 def product(block: DenseBlock, w: Array, x: Array) -> Array:
     """Compute what a block sends to each of its destinations.
+
+    A block that is a convolution (`block.conv`) is computed by
+    `jax.lax.conv_general_dilated`. The backward product and an update's
+    totals are transposes of this function, so they are the convolution's
+    two transposes with nothing more written.
 
     Args:
         block: The block.
@@ -82,6 +115,8 @@ def product(block: DenseBlock, w: Array, x: Array) -> Array:
         For each destination, the sum over its connections of weight times
         source value, in `block.dst_shape`.
     """
+    if block.conv is not None:
+        return _convolve(block, w, x)
     spec = subscripts_of(block)
     kept = spec.split("->")[1]
     out = jnp.einsum(spec, jnp.squeeze(x), jnp.squeeze(w))
@@ -267,6 +302,37 @@ def _end_index(block: DenseBlock, k: Array, shape: tuple[int, ...]) -> Array:
     return place
 
 
+def _kernel_ends(block: DenseBlock) -> tuple[np.ndarray, np.ndarray]:
+    """Give the two ends of each kernel entry's first use, for a convolution.
+
+    Args:
+        block: The block, whose `conv` is set.
+
+    Returns:
+        For each entry of the kernel in row-major order, the source and the
+        destination it joins at the first output position: the tap's place in
+        the input, moved inside where the padding puts it outside, and the
+        entry's feature.
+    """
+    conv = block.conv
+    assert conv is not None
+    *kernel, channels, features = block.weight_shape
+    taps = np.indices((*kernel, channels, features)).reshape(len(kernel) + 2, -1)
+    spatial = block.src_shape[:-1]
+    at = [
+        np.clip(tap * d - low, 0, n - 1)
+        for tap, d, (low, _), n in zip(
+            taps[: len(kernel)], conv.dilation, conv.padding, spatial, strict=True
+        )
+    ]
+    src = np.ravel_multi_index((*at, taps[-2]), block.src_shape)
+    first = (0,) * (len(block.dst_shape) - 1)
+    dst = np.ravel_multi_index(
+        (*(np.full_like(taps[-1], i) for i in first), taps[-1]), block.dst_shape
+    )
+    return ids_of(block.src)[src], ids_of(block.dst)[dst]
+
+
 def _end_ids(
     block: DenseBlock, k: Array, end: UnitRun | tuple[int, ...], shape: tuple[int, ...]
 ) -> Array:
@@ -297,8 +363,13 @@ def conn_columns(block: DenseBlock, arrays: Columns) -> Columns:
     size = int(np.prod(block.weight_shape, dtype=np.int64))
     k = jnp.arange(size, dtype=jnp.int32)
     columns: Columns = {name: array.reshape(-1) for name, array in arrays.items()}
-    columns[FROM_ID.name] = _end_ids(block, k, block.src, block.src_shape)
-    columns[TO_ID.name] = _end_ids(block, k, block.dst, block.dst_shape)
+    if block.conv is not None:
+        src, dst = _kernel_ends(block)
+        columns[FROM_ID.name] = jnp.asarray(src, jnp.int32)
+        columns[TO_ID.name] = jnp.asarray(dst, jnp.int32)
+    else:
+        columns[FROM_ID.name] = _end_ids(block, k, block.src, block.src_shape)
+        columns[TO_ID.name] = _end_ids(block, k, block.dst, block.dst_shape)
     columns[DEAD.name] = jnp.zeros((size,), jnp.bool_)
     return columns
 

@@ -8,6 +8,10 @@ layer on one position that is `W @ x`.
 Under construction: `plans/20261126T193513Z-dense-format.md` at the workspace
 root. The backward product is its transpose in the sources' values, and an update's
 totals are its transpose in the weights; both are taken from `product`.
+
+One kind of block is not a product: a max pooling (`DenseBlock.pool`), computed by
+`pool` going forward and `pool_transpose` going backward. It has no weights to
+update, and what it sends forward is combined with `max` (`max_into`).
 """
 
 from __future__ import annotations
@@ -152,6 +156,90 @@ def product_transpose(block: DenseBlock, w: Array, g: Array) -> Array:
     return back
 
 
+def pool(block: DenseBlock, x: Array) -> Array:
+    """Compute a block that is a max pooling, for one sample.
+
+    Not a product: the block's weights are not read, and what it sends is
+    combined at its destinations with `max` (`max_into`), not added.
+
+    Args:
+        block: The block, whose `pool` is set.
+        x: The input grid with its channels last, in `block.src_shape`.
+
+    Returns:
+        The output grid with the same channels, in `block.dst_shape`: for each
+        position and channel the largest value under its window. A place of
+        the padding holds nothing and never wins.
+    """
+    op = block.pool
+    assert op is not None
+    return jax.lax.reduce_window(
+        x,
+        -jnp.inf,
+        jax.lax.max,
+        (*op.window, 1),
+        (*op.stride, 1),
+        (*op.padding, (0, 0)),
+    )
+
+
+def _taps(block: DenseBlock, x: Array, fill: float) -> Array:
+    """Read the value under every tap of every window of a pooling.
+
+    Args:
+        block: The block, whose `pool` is set.
+        x: The input grid with its channels last.
+        fill: What a tap in the padding reads.
+
+    Returns:
+        One output grid for each tap of the window, stacked along a new first
+        axis in row-major order of the window: entry `t` holds, at each output
+        position, the input under tap `t` of the window placed there. Linear
+        in `x` when `fill` is 0.
+    """
+    op = block.pool
+    assert op is not None
+    out = block.dst_shape[:-1]
+    padded = jnp.pad(x, (*op.padding, (0, 0)), constant_values=fill)
+    found = []
+    for tap in np.ndindex(*op.window):
+        at = tuple(
+            slice(first, first + (n - 1) * step + 1, step)
+            for first, n, step in zip(tap, out, op.stride, strict=True)
+        )
+        found.append(padded[at])
+    return jnp.stack(found)
+
+
+def pool_transpose(block: DenseBlock, x: Array, y: Array, g: Array) -> Array:
+    """Compute what a max pooling sends back to each of its sources.
+
+    A source receives the value at a destination when it holds the
+    destination's maximum, so sources that are tied each receive the whole of
+    it. This is not the gradient of `pool`, which gives a tie to one source.
+    It is what `plastax.policies.MaxPoolBackward` sends on connection rows,
+    summed at each source over the windows that contain it.
+
+    Args:
+        block: The block, whose `pool` is set.
+        x: What the sources held, in `block.src_shape`.
+        y: What the destinations held, in `block.dst_shape`: `pool` of `x`.
+        g: A value for each destination, in `block.dst_shape`.
+
+    Returns:
+        For each source, the sum over the windows it is in of the
+        destination's value where the source equals the destination's
+        maximum, in `block.src_shape`.
+    """
+    won = _taps(block, x, -jnp.inf) == y[None]
+    sent = jnp.where(won, g[None], jnp.zeros_like(g)[None])
+    # Each tap's value goes back to the source it was read from: the
+    # transpose of the reading, which is linear with the padding read as 0.
+    like = jax.ShapeDtypeStruct(block.src_shape, g.dtype)
+    (back,) = jax.linear_transpose(lambda v: _taps(block, v, 0.0), like)(sent)
+    return back
+
+
 def ids_of(end: UnitRun | tuple[int, ...]) -> np.ndarray:
     """Give the unit ids of one end of a block, flat, in row-major order.
 
@@ -239,6 +327,32 @@ def add_into(acc: Array, end: UnitRun | tuple[int, ...], values: Array) -> Array
     # Static, so checked on the host: a handle may name a unit twice.
     unique = isinstance(end, UnitRun) or np.unique(ids).size == ids.size
     return acc.at[jnp.asarray(ids)].add(flat, unique_indices=unique)
+
+
+def max_into(acc: Array, end: UnitRun | tuple[int, ...], values: Array) -> Array:
+    """Combine a pooling's maxima into a `max` accumulator, at its destinations.
+
+    As `add_into`, with `max` in place of the addition: a slice write for a
+    run where `adds_runs_by_slice` says so, and one scatter otherwise. The two
+    are the same operation for the reasons given there. A unit named twice
+    receives the larger of its values either way, since `max` has no order.
+
+    Args:
+        acc: The accumulator, one value for each unit.
+        end: The destinations: a run, or ids.
+        values: A value for each destination, in the end's shape.
+
+    Returns:
+        The accumulator, each destination holding the larger of what it held
+        and its value.
+    """
+    flat = values.reshape(-1).astype(acc.dtype)
+    if isinstance(end, UnitRun) and adds_runs_by_slice():
+        size = int(np.prod(end.shape, dtype=np.int64))
+        return acc.at[end.start : end.start + size].max(flat)
+    ids = ids_of(end)
+    unique = isinstance(end, UnitRun) or np.unique(ids).size == ids.size
+    return acc.at[jnp.asarray(ids)].max(flat, unique_indices=unique)
 
 
 def totals(block: DenseBlock, g: Array, x: Array) -> Array:

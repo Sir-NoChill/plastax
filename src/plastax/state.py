@@ -131,6 +131,27 @@ class Convolution:
 
 
 @dataclasses.dataclass(frozen=True)
+class Pooling:
+    """How a block of connections is one max pooling of its sources.
+
+    The block's sources are a grid of units with channels last and its
+    destinations another with the same channels: the operand and the result
+    of `jax.lax.reduce_window` with `max` for one sample, each channel pooled
+    apart. The block's weights are not read.
+
+    Attributes:
+        window: The window's length along each spatial axis.
+        stride: The step between windows along each spatial axis.
+        padding: The places before and after each spatial axis that a window
+            may reach and that hold nothing: they never win a maximum.
+    """
+
+    window: tuple[int, ...]
+    stride: tuple[int, ...]
+    padding: tuple[tuple[int, int], ...]
+
+
+@dataclasses.dataclass(frozen=True)
 class DenseBlock:
     """One block of connections run as a tensor operation, not stored as rows.
 
@@ -158,6 +179,10 @@ class DenseBlock:
             operands. Otherwise the block is a convolution: `src_shape` is the
             input grid with its channels, `dst_shape` the output grid with its
             features, `weight_shape` the kernel, and `shape` is not used.
+        pool: None, or the block is a max pooling: `src_shape` is the input
+            grid with its channels and `dst_shape` the output grid with the
+            same channels. It is not a product: what it sends forward is
+            combined with `max`, and its weights are not read.
     """
 
     path: tuple[str, ...]
@@ -169,6 +194,7 @@ class DenseBlock:
     weight_shape: tuple[int, ...]
     level: int
     conv: Convolution | None = None
+    pool: Pooling | None = None
 
 
 @jax.tree_util.register_dataclass

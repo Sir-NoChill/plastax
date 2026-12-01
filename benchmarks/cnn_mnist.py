@@ -11,6 +11,15 @@ tensor product (`px.Format.DENSE`) unless `--head rows`.
     python benchmarks/cnn_mnist.py
     python benchmarks/cnn_mnist.py --conv dense              # native convolutions
     python benchmarks/cnn_mnist.py --prune 0.02 --regrow 8   # the kernels rewire
+    python benchmarks/cnn_mnist.py --sketch --conv dense --pool dense
+
+With `--sketch` the network is the one of `docs/design/sketches/mnist_cnn_residual.py`:
+two same-padded 3x3 convolutions to the first of `--channels`, each with ReLU,
+the first's units added to the second's sum (`px.layers.Skip`), a 2x2 max pool
+(`px.layers.MaxPool`) and the dense head. `--pool rows` stores the pool as one
+connection for each unit it reads; `--pool dense` runs it as one
+`jax.lax.reduce_window`. The skip is stored as the convolutions are. `--ops`
+adds the number of operations XLA leaves in the compiled step.
 
 With `--prune t` a kernel entry whose magnitude falls under `t` is removed at
 every position (`per = "weight"`), and with `--regrow n` up to `n` removed
@@ -18,10 +27,11 @@ entries of each kernel are grown back at random each step, at zero. A grown
 entry is under the threshold, so it lives for one step unless its first update
 carries it over: the two together show the mechanism, not a tuned method.
 
-Strided convolutions stand in for pooling, which is not built. Run it as
+Without `--sketch`, strided convolutions stand in for pooling. Run it as
 `mnist_frameworks.py` is run. Prints one line of JSON. The test accuracy is
-computed outside plastax, with `jax.lax.conv_general_dilated` on the trained
-kernels, which also checks that the network is the convolution it claims to be.
+computed outside plastax, with `jax.lax.conv_general_dilated` (and, for the
+sketch, `+` and `jax.lax.reduce_window`) on the trained kernels, which also
+checks that the network is the function it claims to be.
 """
 
 from __future__ import annotations
@@ -53,6 +63,21 @@ def main() -> None:
     parser.add_argument("--prune", type=float, default=None, help="|w| under this")
     parser.add_argument("--regrow", type=int, default=None, help="entries a step")
     parser.add_argument("--layout", default="auto", help="the batched layout of rows")
+    parser.add_argument(
+        "--sketch",
+        action="store_true",
+        help="the sketch's network: same padding, a skip, a max pool",
+    )
+    parser.add_argument(
+        "--pool",
+        choices=("rows", "dense"),
+        default="rows",
+        help="with --sketch. rows: a connection for every unit the pool reads; "
+        "dense: one reduce_window",
+    )
+    parser.add_argument(
+        "--ops", action="store_true", help="count the compiled step's operations"
+    )
     args = parser.parse_args()
 
     import jax
@@ -139,7 +164,10 @@ def main() -> None:
     # Run as `jax.lax.conv_general_dilated`, with no connection rows. A layer
     # run so does not prune or grow yet.
     conv_hint = px.Hint(format=px.Format.DENSE) if args.conv == "dense" else None
+    pool_hint = px.Hint(format=px.Format.DENSE) if args.pool == "dense" else None
     c1, c2 = args.channels
+    if args.sketch:
+        c2 = c1  # the skip adds the first convolution's units to the second's
 
     class Cnn(pxl.Module):
         def setup(self) -> None:
@@ -150,8 +178,23 @@ def main() -> None:
         def __call__(self, x: pxl.Units) -> pxl.Units:
             return self.head(self.conv2(self.conv1(x)).flatten())
 
+    class Sketch(pxl.Module):
+        """conv -> relu -> [conv + skip] -> relu -> max pool -> dense."""
+
+        def setup(self) -> None:
+            self.conv1 = pxl.Conv(c1, 3, padding="same", hint=conv_hint, **conv)
+            self.conv2 = pxl.Conv(c1, 3, padding="same", hint=conv_hint, **conv)
+            self.skip = pxl.Skip(hint=conv_hint)
+            self.pool = pxl.MaxPool(2, grad=grad, hint=pool_hint)
+            self.head = pxl.Dense(10, hint=hint)
+
+        def __call__(self, x: pxl.Units) -> pxl.Units:
+            h1 = self.conv1(x)  # (28, 28, c1)
+            h2 = self.skip(h1, self.conv2(h1))  # relu(conv2(h1) + h1)
+            return self.head(self.pool(h2).flatten())  # (14, 14, c1) -> 10
+
     class Net(px.Network[None]):
-        topology = Cnn()
+        topology = Sketch() if args.sketch else Cnn()
         input_shape = (28, 28, 1)
         forward = px.policies.Forward(conn=WeightedSum(), unit=Sum())
         backward = px.policies.Backward(conn=SendGrad(), unit=Grad())
@@ -169,6 +212,21 @@ def main() -> None:
     step = px.make_step(Net, static, batch_size=args.batch, layout=args.layout)
     xs = jnp.asarray(xb).reshape(len(xb), args.batch, 28, 28, 1)
     ys = jax.nn.one_hot(jnp.asarray(yb), 10, dtype=jnp.float32)
+
+    operations: dict[str, int] | None = None
+    if args.ops:
+        import collections
+
+        import compiled_ops
+
+        given = px.StepInputs(inputs=xs[0], targets=ys[0])
+        entry, _ = compiled_ops.computations(
+            step.lower(state, given).compile().as_text()
+        )
+        kinds = collections.Counter(
+            kind for kind, _, _ in compiled_ops.operations(entry)
+        )
+        operations = dict(kinds.most_common())
 
     grown = jnp.int32(0)
     start = time.perf_counter()
@@ -227,7 +285,8 @@ def main() -> None:
         to = np.asarray(bucket["to_id"])[cut] - units[0]
         weight = np.asarray(bucket["weight"])[cut]
         if block == "weight":
-            source = layout.unit_runs[table.unit_paths.index(("conv2", "units"))]
+            before = ("pool" if args.sketch else "conv2", "units")
+            source = layout.unit_runs[table.unit_paths.index(before)]
             values[to, np.asarray(bucket["from_id"])[cut] - source[0]] = weight
         else:
             values[to] = weight
@@ -239,31 +298,48 @@ def main() -> None:
         masks[layer] = alive(layer, shape)
         kernels[layer] = stored(layer, "weight", shape) * masks[layer]
         biases[layer] = stored(layer, "bias_weight", (shape[-1],))
-    features = 6 * 6 * c2
+    features = 14 * 14 * c1 if args.sketch else 6 * 6 * c2
     head_w = dense_or_rows("head", "weight", (10, features))
     head_b = dense_or_rows("head", "bias_weight", (10,))
+
+    def convolved(h: Any, layer: str, stride: int, padding: str) -> Any:
+        out = jax.lax.conv_general_dilated(
+            h,
+            jnp.asarray(kernels[layer]),
+            (stride, stride),
+            padding,
+            dimension_numbers=("NHWC", "HWIO", "NHWC"),
+        )
+        return out + jnp.asarray(biases[layer])
 
     @jax.jit
     def predict(x: Any) -> Any:
         h = x.reshape(-1, 28, 28, 1)
-        for layer in ("conv1", "conv2"):
-            h = jax.lax.conv_general_dilated(
-                h,
-                jnp.asarray(kernels[layer]),
-                (2, 2),
-                "VALID",
-                dimension_numbers=("NHWC", "HWIO", "NHWC"),
+        if args.sketch:
+            h1 = jnp.maximum(convolved(h, "conv1", 1, "SAME"), 0.0)
+            h2 = jnp.maximum(convolved(h1, "conv2", 1, "SAME") + h1, 0.0)
+            h = jax.lax.reduce_window(
+                h2, -jnp.inf, jax.lax.max, (1, 2, 2, 1), (1, 2, 2, 1), "VALID"
             )
-            h = jnp.maximum(h + jnp.asarray(biases[layer]), 0.0)
+        else:
+            for layer in ("conv1", "conv2"):
+                h = jnp.maximum(convolved(h, layer, 2, "VALID"), 0.0)
         return jnp.argmax(h.reshape(h.shape[0], -1) @ head_w.T + head_b, axis=1)
 
-    accuracy = float((np.asarray(predict(jnp.asarray(x_test))) == y_test).mean())
+    # In parts, so that the sketch's 28x28 feature maps fit a small GPU.
+    guesses = [
+        np.asarray(predict(jnp.asarray(x_test[k : k + 1000])))
+        for k in range(0, len(x_test), 1000)
+    ]
+    accuracy = float((np.concatenate(guesses) == y_test).mean())
     steps = len(xb)
     report = {
         "device": str(jax.devices()[0]),
+        "network": "sketch" if args.sketch else "strided",
         "channels": [c1, c2],
         "head": args.head,
         "conv": args.conv,
+        "pool": args.pool if args.sketch else None,
         "batch": args.batch,
         "steps": steps,
         "connections": connections,
@@ -276,6 +352,9 @@ def main() -> None:
         },
         "regrown": int(grown),
     }
+    if operations is not None:
+        report["operations"] = sum(operations.values())
+        report["operations_by_kind"] = operations
     print(json.dumps(report))
 
 

@@ -286,7 +286,8 @@ class Network[GS]:
                 have a fault (see `faults`), if a layer's growth rule says
                 something a layer cannot run, if a layer differs from the
                 network in a way the engine cannot run yet (growth of its
-                own), or if the globals
+                own), if a `MaxPool` is given no field to read the gradient
+                from in a network that has a backward pass, or if the globals
                 are not a pytree of numbers and arrays. Also whatever `trace`
                 and `materialize` raise.
             NotImplementedError: if the topology returns more than one handle.
@@ -339,6 +340,7 @@ class Network[GS]:
                 + f"\n\n`{name}.faults()` returns these as a list."
             )
         check_layer_growth(name, record)
+        _refuse_pool_without_gradient(cls, table, record)
         _refuse_layer_policies(cls, table, record)
         _refuse_unbuilt_sharing(cls, table, record)
         _check_pruning_per_weight(cls, table, record)
@@ -511,6 +513,52 @@ def _on_network[P](half: P | Inherit | None) -> P | None:
         The policy, or None where the half is None or was not given.
     """
     return None if isinstance(half, Inherit) else half
+
+
+def _refuse_pool_without_gradient(
+    cls: type[Network[Any]], table: PolicyTable, record: Record
+) -> None:
+    """Refuse a max pooling that would send the gradient back to every input.
+
+    A pooling's connections send the gradient back to the source that won
+    (`plastax.policies.MaxPoolBackward`), which reads the gradient from a
+    field of the network's own choosing. A `MaxPool` given neither `grad=`
+    nor `backward=` has no such policy. In a network that has no backward
+    pass nothing is missing. In one that has, the layer is refused: with the
+    network's connection policy it would send the gradient to every input of
+    a window, and with none it would stop the gradient without saying so.
+
+    Args:
+        cls: the network class.
+        table: its resolved policies.
+        record: its traced topology.
+
+    Raises:
+        BuildError: if a pooling's connections were left the network's
+            backward policy and some unit of the network has a backward half.
+    """
+    # Imported here: plastax.layers imports this module.
+    from plastax.layers import BuildError
+    from plastax.layers._module import _show
+    from plastax.state import Pooling
+
+    goes_back = table.network_units.backward is not None or any(
+        units.backward is not None for units in table.units
+    )
+    if not goes_back:
+        return
+    for block in record.blocks:
+        pooling = block.native is not None and isinstance(block.native.op, Pooling)
+        if pooling and isinstance(block.policies.backward, Inherit):
+            layer = _show(block.path[:-1])
+            raise BuildError(
+                f"{cls.__name__} cannot be built. {layer} is a MaxPool that was "
+                f"given no `grad=`, and {cls.__name__} has a backward pass. A "
+                f"pooling sends the gradient back to the input that won, and "
+                f"reads it from the field the network's backward policies keep "
+                f"it in. Pass that field: px.layers.MaxPool(..., grad=GRAD). To "
+                f"send nothing back through the layer, give it `backward=None`"
+            )
 
 
 def _refuse_unbuilt_sharing(

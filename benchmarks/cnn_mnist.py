@@ -164,7 +164,10 @@ def main() -> None:
     # Run as `jax.lax.conv_general_dilated`, with no connection rows. A layer
     # run so does not prune or grow yet.
     conv_hint = px.Hint(format=px.Format.DENSE) if args.conv == "dense" else None
-    pool_hint = px.Hint(format=px.Format.DENSE) if args.pool == "dense" else None
+    # A pool is a tensor operation unless it is told a format.
+    pool_hint = px.Hint(
+        format=px.Format.DENSE if args.pool == "dense" else px.Format.COO
+    )
     c1, c2 = args.channels
     if args.sketch:
         c2 = c1  # the skip adds the first convolution's units to the second's

@@ -173,7 +173,7 @@ def pool(block: DenseBlock, x: Array) -> Array:
     """
     op = block.pool
     assert op is not None
-    return jax.lax.reduce_window(
+    pooled: Array = jax.lax.reduce_window(
         x,
         -jnp.inf,
         jax.lax.max,
@@ -181,6 +181,7 @@ def pool(block: DenseBlock, x: Array) -> Array:
         (*op.stride, 1),
         (*op.padding, (0, 0)),
     )
+    return pooled
 
 
 def _taps(block: DenseBlock, x: Array, fill: float) -> Array:
@@ -236,6 +237,7 @@ def pool_transpose(block: DenseBlock, x: Array, y: Array, g: Array) -> Array:
     # Each tap's value goes back to the source it was read from: the
     # transpose of the reading, which is linear with the padding read as 0.
     like = jax.ShapeDtypeStruct(block.src_shape, g.dtype)
+    back: Array
     (back,) = jax.linear_transpose(lambda v: _taps(block, v, 0.0), like)(sent)
     return back
 

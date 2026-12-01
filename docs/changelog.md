@@ -75,6 +75,18 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 
 ### Added
 
+- `px.layers.Skip(weight=1.0, hint=)` and `px.layers.Add(weights=, hint=,
+  forward=, backward=)`: sums written with connections that are never
+  trained, pruned or regrown. `skip(src, dst)` connects `src` into units that
+  exist, one connection for each unit, and returns `dst`: after
+  `y = self.conv(h); self.skip(h, y)`, `y` is `conv(h) + h` with no extra
+  units. `add(a, b)` creates units of the shape its operands broadcast to and
+  a block of such connections from each operand; `weights=(1.0, -1.0)` is a
+  difference, and the `unit` half of `forward` and `backward` is where an
+  activation goes. The number of operands is the length of `weights`, or two.
+  The connections take the network's forward and backward connection halves
+  unless the layer is given its own. Hinted `px.Format.DENSE`, each block is
+  one elementwise product and has no connection rows.
 - `px.layers.Conv(features, kernel_size, stride=, padding=, dilation=,
   shared=True)`: a convolution on connection rows, over a handle of spatial
   axes and then channels (1D, 2D or more). The kernel is `kernel_size +

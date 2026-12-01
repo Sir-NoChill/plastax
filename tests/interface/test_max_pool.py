@@ -42,7 +42,9 @@ KEY = jax.random.key(0)
 LR = 0.05
 STEPS = 3
 DENSE = px.Hint(format=px.Format.DENSE)
-HINTS = pytest.mark.parametrize("hint", [None, DENSE], ids=["rows", "dense"])
+# A pool is a tensor operation unless it is told a format; this one is rows.
+ROWS = px.Hint(format=px.Format.COO)
+HINTS = pytest.mark.parametrize("hint", [ROWS, DENSE], ids=["rows", "dense"])
 GRAD = sw.GRAD
 
 
@@ -67,7 +69,8 @@ class Pooled(pxl.Module):
     """Units that copy the input, then the pool. The copies keep a gradient."""
 
     def __init__(self, *window: Any, **pool: Any) -> None:
-        self.window, self.given = window or (2,), {"grad": GRAD, **pool}
+        self.window = window or (2,)
+        self.given = {"grad": GRAD, "hint": ROWS, **pool}
 
     def setup(self) -> None:
         self.cells = CreateUnits()
@@ -166,7 +169,7 @@ def test_tied_inputs_each_receive_the_full_gradient(
 class Trained(pxl.Module):
     """A convolution, the pool, and a head: weights on both sides of the pool."""
 
-    def __init__(self, hint: Any = None, pool_hint: Any = None, **pool: Any) -> None:
+    def __init__(self, hint: Any = ROWS, pool_hint: Any = None, **pool: Any) -> None:
         self.hint, self.given = hint, {"grad": GRAD, "hint": pool_hint or hint, **pool}
 
     def setup(self) -> None:
@@ -570,3 +573,42 @@ def test_a_dense_pool_is_refused_units_that_do_not_reduce_with_max() -> None:
 
     with pytest.raises(BuildError, match=r"pool\.weight.*px\.monoid\.max_"):
         net.build(KEY)
+
+
+def test_a_pool_is_a_tensor_operation_unless_it_is_told_a_format() -> None:
+    class Plain(pxl.Module):
+        def __init__(self, **pool: Any) -> None:
+            self.given = pool
+
+        def setup(self) -> None:
+            self.pool = MaxPool(2, grad=GRAD, **self.given)
+
+        def __call__(self, x: pxl.Units) -> pxl.Units:
+            return self.pool(x)
+
+    def rows(**pool: Any) -> int:
+        _, state = network(Plain(**pool), (4, 4, 1)).build(KEY)
+        return live(state)
+
+    assert rows() == 0 and rows(hint=px.Hint()) == 0 and rows(hint=DENSE) == 0
+    assert rows(hint=ROWS) == 16
+    assert rows(hint=px.Hint(format=px.Format.CSR)) == 16
+
+
+def test_a_pool_that_cannot_be_a_tensor_operation_says_how_to_store_it_as_rows() -> (
+    None
+):
+    class Plain(pxl.Module):
+        def setup(self) -> None:
+            self.pool = MaxPool(2, grad=GRAD)
+
+        def __call__(self, x: pxl.Units) -> pxl.Units:
+            return self.pool(x)
+
+    # A forward connection half that does not say it is a product.
+    net = network(Plain(), (4, 4, 1), forward=sw.WeightedSum())
+
+    with pytest.raises(BuildError) as refused:
+        net.build(KEY)
+
+    assert "hint=px.Hint(format=px.Format.COO)" in str(refused.value)

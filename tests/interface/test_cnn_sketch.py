@@ -33,7 +33,9 @@ KEY = jax.random.key(0)
 LR = 0.05
 STEPS = 3
 DENSE = px.Hint(format=px.Format.DENSE)
-HINTS = pytest.mark.parametrize("hint", [None, DENSE], ids=["rows", "dense"])
+# A pool is a tensor operation unless it is told a format; this one is rows.
+ROWS = px.Hint(format=px.Format.COO)
+HINTS = pytest.mark.parametrize("hint", [ROWS, DENSE], ids=["rows", "dense"])
 SHAPE = (6, 6, 1)
 FEATURES = 3
 X = np.random.default_rng(0).normal(size=SHAPE).astype(np.float32)
@@ -43,7 +45,7 @@ TARGET = np.array([0.5, -1.0], np.float32)
 class Sketch(pxl.Module):
     """conv -> relu -> [conv + skip] -> relu -> max pool -> dense."""
 
-    def __init__(self, hint: px.Hint | None = None) -> None:
+    def __init__(self, hint: px.Hint | None = ROWS) -> None:
         self.hint = hint
 
     def setup(self) -> None:
@@ -175,14 +177,14 @@ def batched(net: Any, layout: str) -> dict[str, np.ndarray]:
     return mp.parameters(net, static, state)
 
 
-@pytest.mark.parametrize("pool", [None, DENSE], ids=["pool_on_rows", "pool_dense"])
+@pytest.mark.parametrize("pool", [ROWS, DENSE], ids=["pool_on_rows", "pool_dense"])
 def test_a_pass_with_a_pool_still_runs_its_other_layers_as_products(pool: Any) -> None:
     class Mixed(Sketch):
         def setup(self) -> None:
             super().setup()
             self.pool = MaxPool(2, grad=sw.GRAD, hint=pool)
 
-    net = mp.network(Mixed(None), SHAPE)
+    net = mp.network(Mixed(ROWS), SHAPE)
     static, _ = net.build(KEY)
 
     # The convolutions, the skip and the head are on rows and are products; the
@@ -191,7 +193,7 @@ def test_a_pass_with_a_pool_still_runs_its_other_layers_as_products(pool: Any) -
     assert phases.csr_forward is not None and phases.csr_backward is not None
 
 
-@pytest.mark.parametrize("pool", [None, DENSE], ids=["pool_on_rows", "pool_dense"])
+@pytest.mark.parametrize("pool", [ROWS, DENSE], ids=["pool_on_rows", "pool_dense"])
 @pytest.mark.parametrize("layout", ["triton", "csr"])
 def test_the_mixed_pass_trains_as_the_pass_run_sample_by_sample(
     layout: str, pool: Any
@@ -203,9 +205,9 @@ def test_the_mixed_pass_trains_as_the_pass_run_sample_by_sample(
 
     # "edge_list" runs every sample on the edge list; "triton" is the XLA product
     # off an NVIDIA GPU, and "csr" the cuSPARSE one.
-    expected = batched(mp.network(Mixed(None), SHAPE), "edge_list")
+    expected = batched(mp.network(Mixed(ROWS), SHAPE), "edge_list")
 
-    got = batched(mp.network(Mixed(None), SHAPE), layout)
+    got = batched(mp.network(Mixed(ROWS), SHAPE), layout)
 
     for name, value in expected.items():
         np.testing.assert_allclose(got[name], value, rtol=1e-4, atol=1e-6, err_msg=name)

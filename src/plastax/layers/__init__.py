@@ -16,6 +16,7 @@ from plastax.layers._draw import draw
 from plastax.layers._materialize import materialize
 from plastax.layers._module import BuildError, Module
 from plastax.layers._policies import ConnPolicies, UnitPolicies
+from plastax.layers._pool import MaxPool
 from plastax.layers._primitives import CreateConnections, CreateUnits
 from plastax.layers._record import ConnBlock, Native, Record, UnitBlock, trace
 from plastax.layers._resolve import Override, PolicyTable, resolve
@@ -31,6 +32,7 @@ __all__ = [
     "Conv",
     "Dense",
     "Fault",
+    "MaxPool",
     "Module",
     "Native",
     "Override",

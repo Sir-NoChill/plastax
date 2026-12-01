@@ -2,8 +2,9 @@
 
 A policy is written for one element: `_conn` holds those written for a
 connection, `_unit` those written for a unit. A network declares a phase as a
-pair of the two (`_pairs`). The rest are network-wide: the loss, the globals,
-and the reduction of a batched step.
+pair of the two (`_pairs`). `_pool` holds the two that max pooling ships. The
+rest are network-wide: the loss, the globals, and the reduction of a batched
+step.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from plastax.policies._pairs import (
     Prune,
     Update,
 )
+from plastax.policies._pool import MaxPoolBackward, MaxReduce
 from plastax.policies._unit import (
     AddUnitPolicy,
     BackwardUnitPolicy,
@@ -61,6 +63,8 @@ __all__ = [
     "ForwardConnPolicy",
     "ForwardUnitPolicy",
     "LossPolicy",
+    "MaxPoolBackward",
+    "MaxReduce",
     "MeanFloatFirstRest",
     "Proposal",
     "ProposeAddConnPolicy",

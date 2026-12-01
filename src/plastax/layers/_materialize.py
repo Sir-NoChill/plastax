@@ -47,7 +47,15 @@ from plastax.layers._record import ConnBlock, Record
 from plastax.layers._resolve import resolve
 from plastax.layers._scope import _receiving_groups
 from plastax.network import Network
-from plastax.state import DenseBlock, NetworkState, NetworkStatic, UnitRun
+from plastax.policies import MaxPoolBackward
+from plastax.state import (
+    Convolution,
+    DenseBlock,
+    NetworkState,
+    NetworkStatic,
+    Pooling,
+    UnitRun,
+)
 from plastax.views import ConnView, UnitView
 
 
@@ -418,7 +426,10 @@ def _check_dense(record: Record, net: type[Network[Any]]) -> None:
     """Refuse, by name, a layer hinted `Format.DENSE` that cannot be run so.
 
     A dense layer is run as one product, which is what its forward policy must
-    declare itself to be. The rest of what is refused is not built yet
+    declare itself to be. A max pooling is the one dense layer that is not a
+    product: its units combine with `px.monoid.max_`, and going backward it is
+    what `px.policies.MaxPoolBackward` computes. The rest of what is refused
+    is not built yet
     (`plans/20261126T193513Z-dense-format.md` at the workspace root): the
     update, masking, and a dense layer in a network whose units or levels
     change.
@@ -474,7 +485,8 @@ def _check_dense(record: Record, net: type[Network[Any]]) -> None:
         policies = table.conns[k]
         if block.src_ids is None or block.dst_ids is None:
             raise refuse(block, "its record does not keep its two handles", rows)
-        if block.native is not None and block.weight_shape is None:
+        pooling = block.native is not None and isinstance(block.native.op, Pooling)
+        if block.native is not None and not pooling and block.weight_shape is None:
             raise refuse(
                 block,
                 "it is a convolution whose taps each have a weight of their own. "
@@ -548,7 +560,18 @@ def _check_dense(record: Record, net: type[Network[Any]]) -> None:
         for phase, policy, receiving, reducers, group_of, other in passes:
             if policy is None:
                 continue  # It sends nothing in this pass.
-            if not isinstance(getattr(policy, "linear_input", None), UnitField):
+            if pooling and phase == "backward":
+                if not isinstance(policy, MaxPoolBackward):
+                    raise refuse(
+                        block,
+                        f"its backward policy is {type(policy).__name__}. A max "
+                        f"pooling run as one tensor operation sends the gradient "
+                        f"back to the input that won, which is what "
+                        f"px.policies.MaxPoolBackward computes for one connection",
+                        "Give the layer `grad=` in place of `backward=`, or "
+                        "leave the hint out",
+                    )
+            elif not isinstance(getattr(policy, "linear_input", None), UnitField):
                 raise refuse(
                     block,
                     f"its {phase} policy {type(policy).__name__} does not declare "
@@ -561,7 +584,18 @@ def _check_dense(record: Record, net: type[Network[Any]]) -> None:
                 )
             reached = np.unique(group_of[receiving])
             for group in reached[reached >= 0]:
-                if reducers[int(group)] is not monoid.sum_:
+                if pooling and phase == "forward":
+                    if reducers[int(group)] is not monoid.max_:
+                        raise refuse(
+                            block,
+                            "its units do not combine what they receive with "
+                            "`px.monoid.max_`. A max pooling run as one tensor "
+                            "operation is a maximum over each unit's window",
+                            "Give the layer a forward unit policy that combines "
+                            "with `px.monoid.max_`, such as px.policies.MaxReduce, "
+                            "or leave the hint out",
+                        )
+                elif reducers[int(group)] is not monoid.sum_:
                     raise refuse(
                         block,
                         f"the units it sends to in the {phase} pass do not combine "
@@ -669,10 +703,25 @@ def _dense_block(
             f"of its own"
         )
     level = int(on[0]) if on.size else 0
+    if block.native is not None and isinstance(block.native.op, Pooling):
+        # A max pooling: between the two grids. Its weights are the 1 of each
+        # tap inside the input, kept flat and not read.
+        return DenseBlock(
+            path=block.path,
+            shape=tuple(block.shape),
+            src=_end(block.native.src),
+            src_shape=tuple(block.native.src.shape),
+            dst=_end(block.native.dst),
+            dst_shape=tuple(block.native.dst.shape),
+            weight_shape=(int(block.src.size),),
+            level=level,
+            pool=block.native.op,
+        )
     if block.native is not None:
         # A convolution: between the two grids, with the block's weights as
         # its kernel. `_check_dense` has seen that the block shares them.
         assert block.weight_shape is not None
+        assert isinstance(block.native.op, Convolution)
         return DenseBlock(
             path=block.path,
             shape=tuple(block.shape),

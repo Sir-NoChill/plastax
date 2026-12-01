@@ -18,7 +18,7 @@ from plastax.init import Initializer
 from plastax.layers._module import BuildError, Module, setup_tree
 from plastax.layers._policies import ConnPolicies, UnitPolicies
 from plastax.layers._units import ShapeError, Units
-from plastax.state import Convolution
+from plastax.state import Convolution, Pooling
 
 
 def _no_ids() -> np.ndarray:
@@ -53,16 +53,18 @@ class Native:
 
     A block hinted `plastax.Format.DENSE` is the plain product of its handles
     and its weights unless it says otherwise here. A layer whose connections
-    are a convolution says so, with the two grids the convolution is between;
-    the block's own handles are the windows, tap by tap.
+    are a convolution or a max pooling says so, with the two grids the
+    operation is between; the block's own handles are the windows, tap by tap.
 
     Attributes:
-        op: The convolution's stride, padding and dilation.
+        op: The convolution's stride, padding and dilation, or the pooling's
+            window, stride and padding.
         src: The unit ids of the input, in the shape `spatial + (channels,)`.
-        dst: The unit ids of the output, in the shape `out + (features,)`.
+        dst: The unit ids of the output, in the shape `out + (features,)`; a
+            pooling's features are its input's channels.
     """
 
-    op: Convolution
+    op: Convolution | Pooling
     src: np.ndarray
     dst: np.ndarray
 

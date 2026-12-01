@@ -25,7 +25,7 @@ from plastax.layers._growth import ends, growing, population, store_spans
 from plastax.layers._module import BuildError, _show
 from plastax.layers._record import Record
 from plastax.layers._resolve import PolicyTable, _same, resolve
-from plastax.state import NetworkStatic, Run, Span, UnitRun
+from plastax.state import NetworkStatic, Pooling, Run, Span, UnitRun
 
 if TYPE_CHECKING:
     from plastax.network import Network
@@ -98,7 +98,9 @@ class DenseSend:
     Attributes:
         block: The block, an index into `NetworkStatic.dense`.
         field: The unit field the product reads at the block's sources: the
-            `linear_input` its connection policy declares.
+            `linear_input` its connection policy declares. For a block that
+            is a max pooling, in the backward pass: the field its
+            `MaxPoolBackward` reads the gradient from, `grad`.
         into: Which accumulator of the pass it is added into, an index into
             `Pass.combines`.
     """
@@ -507,6 +509,14 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
             return ConnScope(policy, None)
         return ConnScope(policy, runs_of(sends))
 
+    def _dense_field(policy: object, name: PassName, k: int) -> object:
+        """The unit field a dense block's operation reads in a pass."""
+        native = record.blocks[k].native
+        if name == "backward" and native is not None and isinstance(native.op, Pooling):
+            # A pooling sends back the gradient its backward policy reads.
+            return getattr(policy, "grad", None)
+        return getattr(policy, "linear_input", None)
+
     def pass_of(name: PassName) -> Pass | None:
         """One pass: its accumulators, what is sent into each, and who reads it."""
         network_unit, unit_blocks = unit_cells(name)
@@ -543,9 +553,7 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
                     )
                 into_of.append(int(reached[0]) if reached.size else -1)
             dense += [
-                DenseSend(
-                    sum(is_dense[:k]), getattr(policy, "linear_input", None), into
-                )
+                DenseSend(sum(is_dense[:k]), _dense_field(policy, name, k), into)
                 for k, into in enumerate(into_of)
                 if is_dense[k] and into >= 0
             ]

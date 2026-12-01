@@ -303,7 +303,8 @@ class CreateConnections(Module):
             native: None, or the tensor operation these connections are, for a
                 layer hinted `plastax.Format.DENSE` whose connections are not
                 the plain product of its handles (`plastax.layers.Native`). It
-                changes nothing about what is created; `Conv` gives it.
+                changes nothing about what is created; `Conv` and `MaxPool`
+                give it.
 
         Raises:
             TypeError: If `src` or `dst` is not a handle.

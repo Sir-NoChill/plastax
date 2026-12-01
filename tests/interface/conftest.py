@@ -35,7 +35,7 @@ SMOKE: dict[str, tuple[str, ...]] = {
     ),
     "sharding": ("test_sharding_refused.py",),
     "conv": ("test_conv.py", "test_where.py", "test_cnn.py"),
-    "cnn": ("test_skip_and_add.py",),
+    "cnn": ("test_skip_and_add.py", "test_max_pool.py", "test_cnn_sketch.py"),
 }
 
 

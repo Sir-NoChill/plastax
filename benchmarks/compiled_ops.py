@@ -86,7 +86,9 @@ def operations(body: str) -> list[tuple[str, str, str]]:
     """
     found = []
     for line in body.splitlines():
-        match = re.search(r"= (\S+) ([\w-]+)\(", line)
+        # The result's type is one word, or a tuple in parentheses with spaces
+        # in it, which is what a cuDNN convolution returns.
+        match = re.search(r"= (\([^=]*?\)|\S+) ([\w-]+)\(", line)
         if match and match.group(2) not in _PLUMBING:
             found.append((match.group(2), match.group(1), line))
     return found

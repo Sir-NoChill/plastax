@@ -24,6 +24,7 @@ from plastax.layers._primitives import (
 )
 from plastax.layers._record import Native
 from plastax.layers._units import ShapeError, Units
+from plastax.layers._window import Padding, pad_pairs, per_axis, positions, taps
 from plastax.policies import (
     INHERIT,
     Backward,
@@ -35,91 +36,6 @@ from plastax.policies import (
     Update,
 )
 from plastax.state import Convolution
-
-type Padding = str | Sequence[tuple[int, int]]
-
-
-def _per_axis(name: str, value: int | Sequence[int], axes: int) -> tuple[int, ...]:
-    """One positive integer for each spatial axis, from an int or a sequence.
-
-    Args:
-        name: The argument's name, for the message.
-        value: An integer, used for every axis, or one for each axis.
-        axes: How many spatial axes there are.
-
-    Returns:
-        One integer per axis.
-
-    Raises:
-        ShapeError: If a sequence has another length than the number of axes,
-            or a value is not an integer of at least 1.
-    """
-    each: tuple[Any, ...] = (
-        (value,) * axes if isinstance(value, int | np.integer) else tuple(value)
-    )
-    if len(each) != axes:
-        raise ShapeError(
-            f"Conv was given {name}={value!r}, {len(each)} values, for a handle "
-            f"with {axes} spatial axes; give one integer, or one for each axis"
-        )
-    for n in each:
-        if isinstance(n, bool) or not isinstance(n, int | np.integer) or n < 1:
-            raise ShapeError(
-                f"Conv takes {name} as integers of at least 1, got {value!r}"
-            )
-    return tuple(int(n) for n in each)
-
-
-def _padding(
-    padding: Padding,
-    sizes: tuple[int, ...],
-    kernel: tuple[int, ...],
-    stride: tuple[int, ...],
-    dilation: tuple[int, ...],
-) -> tuple[tuple[int, int], ...]:
-    """The zeros before and after each spatial axis, as `jax.lax` counts them.
-
-    Args:
-        padding: `"valid"`, `"same"`, or a `(low, high)` pair for each axis.
-        sizes: The length of each spatial axis of the input.
-        kernel: The kernel's length along each.
-        stride: The stride along each.
-        dilation: The kernel's dilation along each.
-
-    Returns:
-        The `(low, high)` pair of each axis.
-
-    Raises:
-        ShapeError: If `padding` is none of the three forms.
-    """
-    if padding == "valid":
-        return ((0, 0),) * len(sizes)
-    if padding == "same":
-        pairs = []
-        for n, k, s, d in zip(sizes, kernel, stride, dilation, strict=True):
-            # As many outputs as `ceil(n / s)`; the smaller half goes first.
-            total = max((-(-n // s) - 1) * s + d * (k - 1) + 1 - n, 0)
-            pairs.append((total // 2, total - total // 2))
-        return tuple(pairs)
-    given: tuple[Any, ...] = () if isinstance(padding, str) else tuple(padding)
-
-    def pair(value: object) -> bool:
-        return (
-            isinstance(value, tuple | list)
-            and len(value) == 2
-            and all(
-                isinstance(n, int | np.integer) and not isinstance(n, bool) and n >= 0
-                for n in value
-            )
-        )
-
-    if len(given) != len(sizes) or not all(pair(value) for value in given):
-        raise ShapeError(
-            f'Conv takes padding as "valid", "same", or a (low, high) pair of '
-            f"non-negative integers for each of the {len(sizes)} spatial axes; "
-            f"got {padding!r}. Circular and reflect padding are not built"
-        )
-    return tuple((int(low), int(high)) for low, high in given)
 
 
 class Conv(Module):
@@ -312,16 +228,12 @@ class Conv(Module):
         *sizes_, channels = x.shape
         sizes = tuple(sizes_)
         axes = len(sizes)
-        kernel = _per_axis("kernel_size", self.kernel_size, axes)
-        stride = _per_axis("stride", self.stride, axes)
-        dilation = _per_axis("dilation", self.dilation, axes)
-        pads = _padding(self.padding, sizes, kernel, stride, dilation)
-        out = tuple(
-            (n + low + high - d * (k - 1) - 1) // s + 1
-            for n, (low, high), k, s, d in zip(
-                sizes, pads, kernel, stride, dilation, strict=True
-            )
-        )
+        name = type(self).__name__
+        kernel = per_axis(name, "kernel_size", self.kernel_size, axes)
+        stride = per_axis(name, "stride", self.stride, axes)
+        dilation = per_axis(name, "dilation", self.dilation, axes)
+        pads = pad_pairs(name, self.padding, sizes, kernel, stride, dilation)
+        out = positions(sizes, pads, kernel, stride, dilation)
         if min(out) < 1:
             raise ShapeError(
                 f"a Conv layer with kernel_size={kernel}, dilation={dilation} and "
@@ -331,22 +243,9 @@ class Conv(Module):
         x._record._claim(self)
 
         y = self.units(shape=(*out, self.features))
-        # For each spatial axis, the input index of every tap of every window,
-        # arranged along `out + kernel`: the axis's own output position and its
-        # own place in the kernel vary, the others broadcast.
-        index: list[np.ndarray] = []
-        inside = np.ones((1,) * (2 * axes), bool)
-        for a, (n, (low, _), k, s, d) in enumerate(
-            zip(sizes, pads, kernel, stride, dilation, strict=True)
-        ):
-            at = s * np.arange(out[a])[:, None] + d * np.arange(k)[None, :] - low
-            shape = [1] * (2 * axes)
-            shape[a], shape[axes + a] = out[a], k
-            at = at.reshape(shape)
-            inside = inside & (at >= 0) & (at < n)
-            # A tap outside is not created; its index only has to be one.
-            index.append(np.clip(at, 0, n - 1))
-        window = x[tuple(index)]  # out + kernel + (channels,)
+        # The input index of every tap of every window, along `out + kernel`.
+        index, inside = taps(sizes, pads, kernel, stride, dilation, out)
+        window = x[index]  # out + kernel + (channels,)
         unit = (slice(None),) * axes + (None,) * (axes + 1) + (slice(None),)
         shared = self.shared
         self.weight(

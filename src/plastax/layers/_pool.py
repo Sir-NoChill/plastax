@@ -7,11 +7,12 @@ window, into units that reduce what they receive with `max`.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
 from typing import Any
 
 from plastax import init as px_init
-from plastax._types import Hint, UnitField
+from plastax._types import Format, Hint, UnitField
 from plastax.layers._module import BuildError, Module
 from plastax.layers._policies import Given, split_pairs
 from plastax.layers._primitives import CreateConnections, CreateUnits, check_hint
@@ -79,8 +80,11 @@ class MaxPool(Module):
             gradient in, or None. With it the connections' backward policy is
             `plastax.policies.MaxPoolBackward(grad)`.
         hint: What is predicted to run the layer best (a `plastax.Hint`), or
-            None. With `plastax.Format.DENSE` the layer is run as one
-            `jax.lax.reduce_window` and has no connection rows.
+            None. Unlike other layers, a pool is run as a tensor operation
+            unless it is told otherwise: one `jax.lax.reduce_window`, with no
+            connection rows (`plastax.Format.DENSE`, which None and
+            `plastax.Format.AUTO` mean here). `plastax.Format.COO` or
+            `plastax.Format.CSR` stores it as connection rows.
         forward: The layer's forward pass, as on `Dense`: a pair, whose `conn`
             half goes to `weight` and whose `unit` half to `units`. A unit
             half that is not given is `plastax.policies.MaxReduce()`, not the
@@ -119,7 +123,15 @@ class MaxPool(Module):
                 f"policies keep the gradient in, a px.UnitField; got {grad!r}"
             )
         self.grad = grad
-        self.hint = check_hint(name, hint)
+        # A pool has no weights and its connections never change, so stored
+        # as rows it is a gather and a scatter for every tap and nothing more.
+        # Unless it is told a format, it is a tensor operation.
+        given_hint = check_hint(name, hint)
+        self.hint = (
+            dataclasses.replace(given_hint, format=Format.DENSE)
+            if given_hint.format is Format.AUTO
+            else given_hint
+        )
         self.conn_policies, self.unit_policies = split_pairs(
             name,
             forward=forward,

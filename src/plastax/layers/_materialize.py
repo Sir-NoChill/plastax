@@ -448,6 +448,13 @@ def _check_dense(record: Record, net: type[Network[Any]]) -> None:
     resolved = net.resolved()
 
     def refuse(block: ConnBlock, why: str, instead: str) -> BuildError:
+        if block.native is not None and isinstance(block.native.op, Pooling):
+            # A pool is a tensor operation unless it is told a format, so
+            # there may be no hint for the user to leave out.
+            as_rows = "give the pool `hint=px.Hint(format=px.Format.COO)`"
+            instead = instead.replace(
+                rows, f"G{as_rows[1:]}, and it is stored as connection rows"
+            ).replace("leave the hint out", f"{as_rows} to store it as connection rows")
         return BuildError(
             f"{name} cannot be built. {_show(block.path)} is hinted "
             f"px.Format.DENSE, and {why}. {instead}"

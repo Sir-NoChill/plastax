@@ -23,6 +23,7 @@ import pytest
 import plastax as px
 import plastax.layers as pxl
 from plastax.layers import Conv, Dense, MaxPool, Skip
+from plastax.phases import build_batched_phases
 
 from . import test_cnn as cnn
 from . import test_max_pool as mp
@@ -157,3 +158,54 @@ def test_three_sgd_steps_are_those_of_the_pure_function(
         np.testing.assert_allclose(
             got[name], np.asarray(value), rtol=2e-4, atol=1e-5, err_msg=name
         )
+
+
+# --------------------------------------------------------------------------- #
+# A batched pass that is products for some layers and per connection for others
+# --------------------------------------------------------------------------- #
+def batched(net: Any, layout: str) -> dict[str, np.ndarray]:
+    static, state = net.build(KEY)
+    step = px.make_step(net, static, batch_size=2, layout=layout)
+    given = px.StepInputs(
+        inputs=jnp.asarray(np.stack([X, 0.5 * X])),
+        targets=jnp.asarray(np.stack([TARGET, -TARGET])),
+    )
+    for _ in range(STEPS):
+        state = step(state, given).state
+    return mp.parameters(net, static, state)
+
+
+@pytest.mark.parametrize("pool", [None, DENSE], ids=["pool_on_rows", "pool_dense"])
+def test_a_pass_with_a_pool_still_runs_its_other_layers_as_products(pool: Any) -> None:
+    class Mixed(Sketch):
+        def setup(self) -> None:
+            super().setup()
+            self.pool = MaxPool(2, grad=sw.GRAD, hint=pool)
+
+    net = mp.network(Mixed(None), SHAPE)
+    static, _ = net.build(KEY)
+
+    # The convolutions, the skip and the head are on rows and are products; the
+    # pool is not one, on rows or dense. Both passes are built over the batch.
+    phases = build_batched_phases(net, static, engine="xla")
+    assert phases.csr_forward is not None and phases.csr_backward is not None
+
+
+@pytest.mark.parametrize("pool", [None, DENSE], ids=["pool_on_rows", "pool_dense"])
+@pytest.mark.parametrize("layout", ["triton", "csr"])
+def test_the_mixed_pass_trains_as_the_pass_run_sample_by_sample(
+    layout: str, pool: Any
+) -> None:
+    class Mixed(Sketch):
+        def setup(self) -> None:
+            super().setup()
+            self.pool = MaxPool(2, grad=sw.GRAD, hint=pool)
+
+    # "edge_list" runs every sample on the edge list; "triton" is the XLA product
+    # off an NVIDIA GPU, and "csr" the cuSPARSE one.
+    expected = batched(mp.network(Mixed(None), SHAPE), "edge_list")
+
+    got = batched(mp.network(Mixed(None), SHAPE), layout)
+
+    for name, value in expected.items():
+        np.testing.assert_allclose(got[name], value, rtol=1e-4, atol=1e-6, err_msg=name)

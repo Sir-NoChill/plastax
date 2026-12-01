@@ -317,12 +317,12 @@ def build_batched_phases[GS](
     update_unit = build_update_unit_phase(net, static) if scopes.update_unit else None
     csr_forward = (
         build_csr_forward(net, static, engine=engine)
-        if engine is not None and _linear(scopes.forward)
+        if engine is not None and _has_product(scopes.forward)
         else None
     )
     csr_backward = (
         build_csr_backward(net, static, engine=engine)
-        if engine is not None and _linear(scopes.backward)
+        if engine is not None and _has_product(scopes.backward)
         else None
     )
     structural: list[Phase[GS]] = []
@@ -1402,26 +1402,54 @@ def _shard_sum(static: NetworkStatic) -> Callable[[jax.Array], jax.Array]:
     return lambda x: monoid.sum_.collective(x, axis)
 
 
-def _linear(pass_: Any) -> bool:
-    """Whether a pass can run as sparse products, one per bucket.
+def _has_product(pass_: Any) -> bool:
+    """Whether a batched pass is worth running as sparse products.
 
-    Every connection policy of the pass must have the product form (it
-    declares a linear input and its units add what arrives), and every
-    accumulator must be reached by one, so that each is known to be a sum.
+    A connection policy has the product form when it declares a linear input
+    and the units it is sent to add what arrives. A pass is run bucket by
+    bucket over the whole batch when at least one of its connection policies
+    has it: those are computed as one sparse product per bucket, and every
+    other policy of the pass per connection, into the accumulators of its own
+    units. A pass none of whose connection policies has the form gains nothing
+    from that and is run sample by sample.
 
     Args:
         pass_: the pass (a `plastax.layers._scope.Pass`), or None.
 
     Returns:
-        True when the whole pass has the product form.
+        True when one connection policy of the pass has the product form.
     """
-    if pass_ is None or not pass_.sends:
+    if pass_ is None:
         return False
-    reached = {send.into for send in pass_.sends}
-    return reached == set(range(len(pass_.combines))) and all(
+    return any(
         linear_input_field(send.policy, pass_.reducer(send.into)) is not None
         for send in pass_.sends
     )
+
+
+def _batched_identities(walk: _Walk, batch: int) -> list[Any]:
+    """One accumulator per `combine` for a whole batch, at its identity.
+
+    Args:
+        walk: the pass.
+        batch: the batch size.
+
+    Returns:
+        For a sum, zeros of shape `(batch, num_units)`. For any other
+        `combine`, its identity (`_Walk.identities`) repeated along a leading
+        batch axis, leaf by leaf.
+    """
+    accs: list[Any] = []
+    for combine, identity in zip(walk.combines, walk.identities(), strict=True):
+        if combine is monoid.sum_:
+            accs.append(jnp.zeros((batch, walk.num_units), jnp.float32))
+        else:
+            accs.append(
+                jax.tree.map(
+                    lambda leaf: jnp.broadcast_to(leaf, (batch, *leaf.shape)), identity
+                )
+            )
+    return accs
 
 
 def _scope_mask(
@@ -1745,24 +1773,69 @@ def _walk_of(pass_: Any, static: NetworkStatic, *, forward: bool) -> _Walk:
     )
 
 
-def _products_of(pass_: Any, bucket: Columns, index: int) -> list[tuple[Any, int, Any]]:
-    """For a pass of the product form: each send's input field, target and runs.
+def _send_bucket(
+    pass_: Any,
+    walk: _Walk,
+    product: Callable[..., jax.Array],
+    reduce_shards: Callable[[jax.Array], jax.Array],
+    state: NetworkState[Any],
+    units_b: Columns,
+    bucket: Columns,
+    index: int,
+    accs: list[Any],
+    *,
+    rows: ConnField[Any],
+    cols: ConnField[Any],
+) -> list[Any]:
+    """Send one bucket for a whole batch, each connection policy in its own way.
+
+    A policy of the product form is one sparse product over its runs of
+    slots, added to the accumulator of the units it is sent to, which is a
+    sum. Any other policy is evaluated per connection for each sample, as the
+    pass does when it is run sample by sample, and reduced into its own
+    accumulator by that accumulator's `combine`. So a pass may hold both: a
+    max pooling on rows beside layers that are products.
 
     Args:
         pass_: the pass.
-        bucket: one bucket's columns.
+        walk: the same pass, ready to run.
+        product: a `bucket_product`.
+        reduce_shards: the reduction of a product over shards.
+        state: the network's state, for the globals and the shared weights.
+        units_b: the unit columns, with a leading batch axis.
+        bucket: the bucket's columns.
         index: the bucket.
+        accs: the accumulators, with a leading batch axis.
+        rows: the column of the end that receives.
+        cols: the column of the end that is read.
 
     Returns:
-        `(field, into, runs)` for every send that has a run in the bucket.
+        The accumulators with what the bucket sends.
     """
-    found = []
-    for send in pass_.sends:
-        runs = _bucket_spans(send.spans, index, bucket)
-        if runs:
-            field = linear_input_field(send.policy, pass_.reducer(send.into))
-            found.append((field, send.into, runs))
-    return found
+    accs = list(accs)
+    for send, (accumulate, into, spans) in zip(pass_.sends, walk.sends, strict=True):
+        runs = _bucket_spans(spans, index, bucket)
+        if not runs:
+            continue
+        field = linear_input_field(send.policy, pass_.reducer(into))
+        if field is not None:
+            sent = _product_over(
+                product, bucket, units_b[field.name].T, runs, rows=rows, cols=cols
+            )
+            if sent is not None:
+                accs[into] = accs[into] + reduce_shards(sent.T)
+            continue
+
+        def one(
+            units: Columns,
+            acc: Any,
+            accumulate: Callable[..., Any] = accumulate,
+            given: Any = None if spans is None else runs,
+        ) -> Any:
+            return accumulate(units, bucket, acc, state.globals_, given, _store(state))
+
+        accs[into] = jax.vmap(one)(units_b, accs[into])
+    return accs
 
 
 def build_csr_forward[GS](
@@ -1774,13 +1847,15 @@ def build_csr_forward[GS](
     is `CSR(bucket) @ X` with X the `(num_units, B)` linear-input column, and
     each level's `apply` is vmapped over the batch. With several connection
     policies, each is a product over its own runs of slots, into the
-    accumulator of the units it is sent to.
+    accumulator of the units it is sent to. A connection policy that does not
+    have the product form is evaluated per connection (`_send_bucket`).
 
     Type Args:
         GS: the user's global-state pytree, opaque to the framework.
 
     Args:
-        net: the network's trait class; its forward pass must be linear.
+        net: the network's trait class; one connection policy of its forward
+            pass has the product form (`_has_product`).
         static: static network configuration.
         engine: the bucket product (see `bucket_product`).
 
@@ -1788,7 +1863,7 @@ def build_csr_forward[GS](
         `(state, batched_units) -> batched_units` after the forward.
     """
     pass_ = phase_scopes(net, static).forward
-    assert _linear(pass_)  # only built for a linear forward
+    assert _has_product(pass_)  # only built when a product is to be had
     walk = _walk_of(pass_, static, forward=True)
     num_units = static.num_units
     not_input = ~unit_id_mask(static.input_ids, num_units)
@@ -1801,19 +1876,21 @@ def build_csr_forward[GS](
     def forward(state: NetworkState[GS], units_b: Columns) -> Columns:
         level = state.units[LEVEL.name]
         batch = next(iter(units_b.values())).shape[0]
-        accs = [jnp.zeros((batch, num_units), jnp.float32) for _ in pass_.combines]
+        accs = _batched_identities(walk, batch)
         for level_idx, bucket in enumerate(state.conns):
-            for field, into, runs in _products_of(pass_, bucket, level_idx):
-                sent = _product_over(
-                    product,
-                    bucket,
-                    units_b[field.name].T,
-                    runs,
-                    rows=TO_ID,
-                    cols=FROM_ID,
-                )
-                if sent is not None:
-                    accs[into] = accs[into] + reduce_shards(sent.T)
+            accs = _send_bucket(
+                pass_,
+                walk,
+                product,
+                reduce_shards,
+                state,
+                units_b,
+                bucket,
+                level_idx,
+                accs,
+                rows=TO_ID,
+                cols=FROM_ID,
+            )
             accs = vsend(units_b, state.dense, level_idx, accs)
             finalize = (level == level_idx + 1) & not_input
             units_b, accs = vapply(units_b, accs, state.globals_, finalize)
@@ -1835,7 +1912,8 @@ def build_csr_backward[GS](
         GS: the user's global-state pytree, opaque to the framework.
 
     Args:
-        net: the network's trait class; its backward pass must be linear.
+        net: the network's trait class; one connection policy of its backward
+            pass has the product form (`_has_product`).
         static: static network configuration.
         engine: the bucket product (see `bucket_product`).
 
@@ -1843,7 +1921,7 @@ def build_csr_backward[GS](
         `(state, batched_units) -> batched_units` after the backward.
     """
     pass_ = phase_scopes(net, static).backward
-    assert pass_ is not None and _linear(pass_)  # only built when linear
+    assert pass_ is not None and _has_product(pass_)
     walk = _walk_of(pass_, static, forward=False)
     num_units = static.num_units
     num_levels = len(static.level_capacities)
@@ -1857,23 +1935,25 @@ def build_csr_backward[GS](
     def backward(state: NetworkState[GS], units_b: Columns) -> Columns:
         level = state.units[LEVEL.name]
         batch = next(iter(units_b.values())).shape[0]
-        accs = [jnp.zeros((batch, num_units), jnp.float32) for _ in pass_.combines]
+        accs = _batched_identities(walk, batch)
         units_b, accs = vapply(
             units_b, accs, state.globals_, (level == num_levels) & not_input
         )
         for level_idx in range(num_levels - 1, 0, -1):
             bucket = state.conns[level_idx]
-            for field, into, runs in _products_of(pass_, bucket, level_idx):
-                sent = _product_over(
-                    product,
-                    bucket,
-                    units_b[field.name].T,
-                    runs,
-                    rows=FROM_ID,
-                    cols=TO_ID,
-                )
-                if sent is not None:
-                    accs[into] = accs[into] + reduce_shards(sent.T)
+            accs = _send_bucket(
+                pass_,
+                walk,
+                product,
+                reduce_shards,
+                state,
+                units_b,
+                bucket,
+                level_idx,
+                accs,
+                rows=FROM_ID,
+                cols=TO_ID,
+            )
             accs = vsend(units_b, state.dense, level_idx, accs)
             finalize = (level == level_idx) & not_input
             units_b, accs = vapply(units_b, accs, state.globals_, finalize)

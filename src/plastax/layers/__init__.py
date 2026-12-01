@@ -8,6 +8,7 @@ Weights are drawn by the initializers of `plastax.init`. A layer may be given
 policies of its own; `resolve` works out each block's against the network's.
 """
 
+from plastax.layers._add import Add, Skip
 from plastax.layers._check import Fault, check
 from plastax.layers._conv import Conv
 from plastax.layers._dense import Dense
@@ -21,6 +22,7 @@ from plastax.layers._resolve import Override, PolicyTable, resolve
 from plastax.layers._units import ShapeError, Units
 
 __all__ = [
+    "Add",
     "BuildError",
     "ConnBlock",
     "ConnPolicies",
@@ -35,6 +37,7 @@ __all__ = [
     "PolicyTable",
     "Record",
     "ShapeError",
+    "Skip",
     "UnitBlock",
     "UnitPolicies",
     "Units",

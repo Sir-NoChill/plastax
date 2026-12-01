@@ -86,8 +86,9 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
   maximum, tied inputs each receive the whole of it, and no winner is stored.
   `grad=` is the unit field the network's backward policies keep the gradient
   in; a `MaxPool` given neither `grad=` nor `backward=` in a network that has a
-  backward pass is refused when the network is built. Hinted
-  `px.Format.DENSE`, the layer is one `jax.lax.reduce_window` and has no
+  backward pass is refused when the network is built. A pool is run as a
+  tensor operation unless it is told a format: one `jax.lax.reduce_window`,
+  with no connection rows. `hint=px.Hint(format=px.Format.COO)` stores it as
   connection rows.
 - `px.layers.Skip(weight=1.0, hint=)` and `px.layers.Add(weights=, hint=,
   forward=, backward=)`: sums written with connections that are never

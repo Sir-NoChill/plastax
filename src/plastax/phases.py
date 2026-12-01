@@ -1527,7 +1527,8 @@ class _Walk:
         num_units: Total unit count.
         dense: For each block run as a tensor product that sends in the pass:
             the block, its place in `NetworkState.dense`, the unit field its
-            product reads, and the accumulator it is added into.
+            product reads, and the accumulator it is added into. A block that
+            is a max pooling is not a product (`_send_pool`).
         backward: Whether the pass goes backward: a dense block then reads at
             its destinations and sends to its sources.
     """
@@ -1605,6 +1606,9 @@ class _Walk:
         for block, place, field, into in self.dense:
             if block.level != level:
                 continue
+            if block.pool is not None:
+                accs[into] = self._send_pool(units, block, field, accs[into])
+                continue
             w = arrays[place][WEIGHT.name]
             if self.backward:
                 g = dense.read(units[field.name], block.dst, block.dst_shape)
@@ -1614,6 +1618,37 @@ class _Walk:
                 sent, end = dense.product(block, w, x), block.dst
             accs[into] = dense.add_into(accs[into], end, sent)
         return accs
+
+    def _send_pool(
+        self, units: Columns, block: DenseBlock, field: UnitField[Any], acc: Any
+    ) -> Any:
+        """Send what a block that is a max pooling sends in this pass.
+
+        Going forward it reads its field at its sources and combines the
+        maximum of each window into the accumulator with `max`: its
+        destinations reduce with `max`, and a maximum is not added. Going
+        backward it adds, at each source, the field at the destinations whose
+        maximum that source holds (`dense.pool_transpose`), which is what
+        `plastax.policies.MaxPoolBackward` sends on connection rows.
+
+        Args:
+            units: the unit columns.
+            block: the block, whose `pool` is set.
+            field: going forward, the field read at the sources; going
+                backward, the field read at the destinations and sent back.
+            acc: the accumulator the block sends into.
+
+        Returns:
+            The accumulator with what the block sends.
+        """
+        if not self.backward:
+            x = dense.read(units[field.name], block.src, block.src_shape)
+            return dense.max_into(acc, block.dst, dense.pool(block, x))
+        held = units[ACTIVATION.name]
+        x = dense.read(held, block.src, block.src_shape)
+        y = dense.read(held, block.dst, block.dst_shape)
+        g = dense.read(units[field.name], block.dst, block.dst_shape)
+        return dense.add_into(acc, block.src, dense.pool_transpose(block, x, y, g))
 
     def apply(
         self, units: Columns, accs: list[Any], g: Any, finalize: jax.Array

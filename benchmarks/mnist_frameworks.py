@@ -1,10 +1,11 @@
 r"""A plain MLP on MNIST in plastax, flax and torch: time and accuracy.
 
 Plastax stores a network as explicit connections and is built for sparse
-networks whose structure changes; matching a dense matrix product is not its
-goal. This measures how far a plain dense network is from the usual frameworks
-anyway, on one small problem, with the same data, batches, learning rate and
-number of steps in each.
+networks whose structure changes. A layer hinted `px.Format.DENSE` is run as one
+tensor product instead (`--format dense`), and a static network is meant to
+cost about what it costs in the usual frameworks. This measures both on one
+small problem, with the same data, batches, learning rate and number of steps
+in each.
 
     python benchmarks/mnist_frameworks.py --framework plastax
     python benchmarks/mnist_frameworks.py --framework flax
@@ -373,6 +374,7 @@ def main() -> None:
                 "framework": args.framework,
                 "device": result["device"],
                 "layout": result.get("layout", ""),
+                "format": args.format if args.framework == "plastax" else "",
                 "hidden": args.hidden,
                 "batch": args.batch,
                 "steps": steps,

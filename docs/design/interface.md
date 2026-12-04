@@ -869,6 +869,14 @@ that shared weights of layers on rows use.
 Until masking is built, a dense layer is refused, by name, when the network is built: a
 pruning or growth policy of its own, and unit pruning or addition in its units.
 
+Also refused beside a dense layer, until each is built: connection growth or unit addition
+of the network's own, which re-levels the units (a dense block's connections are not seen
+when levels are found again, and a block whose sources come apart onto two levels is no
+longer one product); `Propagation.PIPELINE`; sharding. Network-wide growth beside dense
+layers is wanted, for networks like the imprinting learner (owner, 2026-12-04). A layer's
+own growth and pruning beside dense layers runs. Pruning fused into the forward pass is not
+built beside a dense layer: the step runs two passes, and `step.prune_fusion` says so.
+
 **Open:** masking one use of a shared weight in a dense convolution. A native convolution
 cannot leave out a single use, so this needs either the correction connections of card
 `dense-tap-exceptions` or falling back to a sparse format for that layer.

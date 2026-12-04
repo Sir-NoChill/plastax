@@ -21,11 +21,27 @@ fields, and propagation model. At **trace time** the library assembles and
 `jax.jit`-specializes the corresponding step function; the step donates the
 whole state pytree and runs in place.
 
-The central claim: mask-based dynamic sparse training
-(SET, RigL) keeps weights, gradients, **and optimizer state** dense at
-`O(N²)`; plastax runs the *same algorithms* on a live-edge arena at `O(E)`.
-Static dense-matmul parity is an explicit **non-goal** — explicit edges are the
-point, not an inefficiency to apologize for.
+The claims (owner's wording, 2026-12-02; the experiments and what blocks each
+are in the workspace's `experiments/claims/`):
+
+1. **Churn.** Network step execution time grows slowly (sub-logarithmic) with
+   the network churn.
+2. **Memory.** Networks representable in plastax have a memory footprint
+   proportional only to the number of active connections: pruned and sparse
+   networks actually do decrease in memory occupancy, in contrast to other
+   frameworks (mask-based dynamic sparse training, SET or RigL, keeps weights,
+   gradients **and optimizer state** dense).
+3. **Crossover.** Above some characteristic ratio between size and sparsity,
+   plastax and sparse representations of neural networks will invariably
+   perform better than their dense counterparts.
+4. **Parity with expressivity.** Plastax performs comparably to existing neural
+   network frameworks (jax, pytorch) when representing traditional, static
+   neural networks, while simultaneously providing comparatively increased
+   expressivity for neuron-centric techniques.
+
+Claim 4 replaces the earlier position that static dense-matmul parity was an
+explicit non-goal: a static network is now expected to cost about what it
+costs in plain JAX.
 
 The mental model in one line:
 

@@ -126,10 +126,13 @@ end (views return arrays typed by the spec's `DT`).
 sharding (both raise `NotImplementedError` there); generic
 `Monoid(op, identity)` lowering (the three `Monoid` methods must keep raising
 `UnsupportedMonoidError` for non-named monoids); `jax.Ref` arenas; hijax; any
-MLIR emission; densification (dense-bucket → `dot_general` rewrite). Static
-dense-matmul parity is a **non-goal**, not a missing feature.
+MLIR emission.
 
-In scope and *implemented*: `Propagation.PIPELINE` and `TOPOLOGICAL`;
+In scope and *implemented*: the dense format as an alternative backend format
+for a layer (`Format.DENSE`, `dense.py`: the layer's weights as one array and
+its products as `dot_general` or a native convolution), which carries claim 4
+(`AGENTS.md`, "The claims": a static network costs about what it costs in
+plain JAX); `Propagation.PIPELINE` and `TOPOLOGICAL`;
 structural dynamics -- connection growth (`ScoreAddConnPolicy`, `ProposeAddConnPolicy`)
 and pruning everywhere, unit addition and pruning (`AddUnitPolicy`, `PruneUnitPolicy`)
 on a single device; named monoids (incl. pytree-of-monoids struct

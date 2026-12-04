@@ -117,20 +117,24 @@ def test_utility_gate_protects_useful_weights() -> None:
             px.WEIGHT.name: jnp.asarray([1.0], jnp.float32),
             upgd.UPGD_UTIL.name: jnp.asarray([0.0], jnp.float32),
             upgd.UPGD_T.name: jnp.asarray([0.0], jnp.float32),
+            px.FROM_ID.name: jnp.asarray([0], jnp.int32),
+            px.TO_ID.name: jnp.asarray([1], jnp.int32),
         }
         units = {
             px.ACTIVATION.name: jnp.asarray([1.0, 1.0], jnp.float32),
             upgd.GradPreAct.name: jnp.asarray([0.0, -utility_sign * 10.0], jnp.float32),
             upgd.UPGD_ETA.name: jnp.asarray([1.0, 1.0], jnp.float32),
         }
-        write = update.incoming(
+        cid = px.ConnIdx(jnp.asarray(0, jnp.int32))
+        total = update.contribution(
             px.UnitView(units),
             px.UnitIdx(jnp.asarray(1, jnp.int32)),
             px.UnitIdx(jnp.asarray(0, jnp.int32)),
             px.ConnView(columns),
-            px.ConnIdx(jnp.asarray(0, jnp.int32)),
+            cid,
             None,
         )
+        write = update.step(px.ConnView(columns), cid, None, total)
         moved = abs(float(write.fields[px.WEIGHT.name]) - 1.0) > 1e-4
         assert moved == expect_change, (
             f"utility sign {utility_sign:+.0f}: expected moved={expect_change}"

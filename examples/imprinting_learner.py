@@ -396,11 +396,13 @@ class ImprintingUpdate(px.policies.UpdateConnPolicy):
     `e^beta epsilon_z`.
     """
 
+    combine = (px.monoid.sum_,) * 7
+
     def __init__(self, hp: ImprintingParams, gamma_unit: int) -> None:
         self.hp = hp
         self.gamma_unit = gamma_unit
 
-    def incoming(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -408,21 +410,37 @@ class ImprintingUpdate(px.policies.UpdateConnPolicy):
         c: px.ConnView,
         cid: px.ConnIdx,
         g: Globals,
+    ) -> tuple[jax.Array, ...]:
+        """Read the unit values the edge's update needs, at both its ends."""
+        del c, cid, g
+        return (
+            (u[KIND, dst] == KIND_OUTPUT).astype(jnp.float32),
+            u[ACT_USED_PREV, src],
+            u[DELTA, dst],
+            u[TAU_PREV, dst],
+            u[B_PREV, dst],
+            u[VD_PREV, dst],
+            u[px.ACTIVATION, px.UnitIdx(jnp.int32(self.gamma_unit))],
+        )
+
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: Globals, total: tuple[jax.Array, ...]
     ) -> px.ConnWrite:
+        """The fused update and the eligible set's bookkeeping, on output edges only."""
         del g
-        is_out = u[KIND, dst] == KIND_OUTPUT
-        f = u[ACT_USED_PREV, src]
+        out, f, delta, tau, b, vd, gamma_t = total
+        is_out = out > jnp.float32(0.5)
         values = dict(
             swifttd_edge_values(
                 self.hp.swifttd,
                 c,
                 cid,
-                delta=u[DELTA, dst],
-                tau=u[TAU_PREV, dst],
-                b=u[B_PREV, dst],
-                vd=u[VD_PREV, dst],
+                delta=delta,
+                tau=tau,
+                b=b,
+                vd=vd,
                 f=f,
-                gamma_t=u[px.ACTIVATION, px.UnitIdx(jnp.int32(self.gamma_unit))],
+                gamma_t=gamma_t,
             )
         )
         eligible = (c[ELIGIBLE, cid] > 0.0) | (f != 0.0)
@@ -438,18 +456,6 @@ class ImprintingUpdate(px.policies.UpdateConnPolicy):
                 for spec, value in values.items()
             )
         )
-
-    def outgoing(
-        self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: Globals,
-    ) -> px.ConnWrite:
-        del u, src, dst, c, cid, g
-        return px.ConnWrite.of()
 
 
 class IdleFeaturePrune(px.policies.PruneConnPolicy):

@@ -133,10 +133,12 @@ class IpcBackward(px.policies.BackwardConnPolicy, px.policies.BackwardUnitPolicy
 
 
 class IpcUpdateConn(px.policies.UpdateConnPolicy):
-    """Local Hebbian rule theta += alpha * eps_dst * f(x_src), entirely in
-    the incoming pass; outgoing is a genuine no-op (iPCUpdateConn)."""
+    """Local Hebbian rule theta += alpha * eps_dst * f(x_src) (iPCUpdateConn).
 
-    def incoming(
+    The contribution is `eps_dst * f(x_src)`; the step adds `alpha` times it.
+    """
+
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -144,25 +146,17 @@ class IpcUpdateConn(px.policies.UpdateConnPolicy):
         c: px.ConnView,
         cid: px.ConnIdx,
         g: None,
+    ) -> jax.Array:
+        del c, cid, g
+        return u[Error, dst] * _f(u[ValueNode, src], src)
+
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: None, total: jax.Array
     ) -> px.ConnWrite:
         del g
-        eps = u[Error, dst]
-        fx = _f(u[ValueNode, src], src)
         return px.ConnWrite.of(
-            (px.WEIGHT, c[px.WEIGHT, cid] + jnp.float32(ALPHA) * eps * fx)
+            (px.WEIGHT, c[px.WEIGHT, cid] + jnp.float32(ALPHA) * total)
         )
-
-    def outgoing(
-        self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: None,
-    ) -> px.ConnWrite:
-        del u, src, dst, c, cid, g
-        return px.ConnWrite.of()
 
 
 class IpcNet(px.Network[None]):

@@ -372,14 +372,18 @@ class CbpUtility(px.policies.BackwardConnPolicy, px.policies.BackwardUnitPolicy)
         )
 
 
-class CbpReinit(px.policies.UpdateConnPolicy[None]):
+class CbpReinit(px.policies.UpdateConnPolicy):
     """Reinitialize a reset unit's incoming edges; zero its outgoing edges.
 
     Zeroing the outputs is the paper's rule: a replaced unit must not perturb
-    the network's current function until it has relearned something. Both passes
-    write unconditionally and select with `where`, because a vmapped policy must
-    produce the same write structure for every edge.
+    the network's current function until it has relearned something. The step
+    writes unconditionally and selects with `where`, because a vmapped policy
+    must produce the same write structure for every edge. An edge between two
+    reset units ends at zero: reinitialized as an input, then zeroed as an
+    output, as the update's two passes left it before the update-trait split.
     """
+
+    combine = (px.monoid.sum_,) * 3
 
     def __init__(
         self,
@@ -397,7 +401,7 @@ class CbpReinit(px.policies.UpdateConnPolicy[None]):
         self.conn_fields = state_fields
         self.init_scale = init_scale
 
-    def incoming(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -405,37 +409,35 @@ class CbpReinit(px.policies.UpdateConnPolicy[None]):
         c: px.ConnView,
         cid: px.ConnIdx,
         g: None,
-    ) -> px.ConnWrite:
-        """Draw a fresh weight into a reset destination and clear its state."""
-        del g
-        reset = u[CBP_RESET, dst] > jnp.float32(0.5)
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
+        """Read whether either end is reset, and draw the edge's fresh weight."""
+        del c, cid, g
         scale = jnp.float32(self.init_scale) / jnp.sqrt(
             jnp.maximum(u[CBP_FANIN, dst], jnp.float32(1.0))
         )
         fresh = (_hash01(src, dst, u[CBP_CURSOR, dst]) * 2.0 - 1.0) * scale
-        writes: list[tuple[px.ConnField[np.generic], jax.Array]] = [
-            (px.WEIGHT, jnp.where(reset, fresh, c[px.WEIGHT, cid]))
-        ]
-        for spec in self.conn_fields:
-            zero = jnp.zeros((), dtype=spec.dtype)
-            writes.append((spec, jnp.where(reset, zero, c[spec, cid])))
-        return px.ConnWrite.of(*writes)
+        return u[CBP_RESET, dst], u[CBP_RESET, src], fresh
 
-    def outgoing(
+    def step(
         self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
         c: px.ConnView,
         cid: px.ConnIdx,
         g: None,
+        total: tuple[jax.Array, jax.Array, jax.Array],
     ) -> px.ConnWrite:
-        """Zero the outgoing weights of a reset source."""
-        del dst, g
-        reset = u[CBP_RESET, src] > jnp.float32(0.5)
-        return px.ConnWrite.of(
-            (px.WEIGHT, jnp.where(reset, jnp.float32(0.0), c[px.WEIGHT, cid]))
-        )
+        """Reinitialize an edge into a reset unit; zero an edge out of one."""
+        del g
+        reset_dst, reset_src, fresh = total
+        into_reset = reset_dst > jnp.float32(0.5)
+        from_reset = reset_src > jnp.float32(0.5)
+        weight = jnp.where(into_reset, fresh, c[px.WEIGHT, cid])
+        writes: list[tuple[px.ConnField[np.generic], jax.Array]] = [
+            (px.WEIGHT, jnp.where(from_reset, jnp.float32(0.0), weight))
+        ]
+        for spec in self.conn_fields:
+            zero = jnp.zeros((), dtype=spec.dtype)
+            writes.append((spec, jnp.where(into_reset, zero, c[spec, cid])))
+        return px.ConnWrite.of(*writes)
 
 
 def make_net(

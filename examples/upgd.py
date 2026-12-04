@@ -132,13 +132,15 @@ class UpgdForward(px.policies.ForwardConnPolicy, px.policies.ForwardUnitPolicy):
         )
 
 
-class UpgdUpdate(px.policies.UpdateConnPolicy[None]):
+class UpgdUpdate(px.policies.UpdateConnPolicy):
     """The UPGD weight update: utility-gated, perturbed gradient descent.
 
     A weight with scaled utility 1 is left alone by both the gradient and the
     noise; one with scaled utility 0 receives the full update. That single gate
     is what addresses forgetting and plasticity loss at the same time.
     """
+
+    combine = (px.monoid.sum_,) * 2
 
     def __init__(
         self,
@@ -161,7 +163,7 @@ class UpgdUpdate(px.policies.UpdateConnPolicy[None]):
         self.sigma = sigma
         self.eps = eps
 
-    def incoming(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -169,11 +171,22 @@ class UpgdUpdate(px.policies.UpdateConnPolicy[None]):
         c: px.ConnView,
         cid: px.ConnIdx,
         g: None,
+    ) -> tuple[jax.Array, jax.Array]:
+        """Read this edge's gradient and its destination's utility scale `eta`."""
+        del c, cid, g
+        return u[GradPreAct, dst] * u[px.ACTIVATION, src], u[UPGD_ETA, dst]
+
+    def step(
+        self,
+        c: px.ConnView,
+        cid: px.ConnIdx,
+        g: None,
+        total: tuple[jax.Array, jax.Array],
     ) -> px.ConnWrite:
         """Advance the utility trace and take one utility-gated noisy step."""
         del g
+        gradient, eta = total
         weight = c[px.WEIGHT, cid]
-        gradient = u[GradPreAct, dst] * u[px.ACTIVATION, src]
         instantaneous = -gradient * weight
 
         beta = jnp.float32(self.beta)
@@ -183,8 +196,9 @@ class UpgdUpdate(px.policies.UpdateConnPolicy[None]):
             jnp.float32(1.0) - beta**step, jnp.float32(self.eps)
         )
 
-        scale = jnp.maximum(u[UPGD_ETA, dst], jnp.float32(self.eps))
+        scale = jnp.maximum(eta, jnp.float32(self.eps))
         gated = jax.nn.sigmoid(corrected / scale)
+        src, dst = c[px.FROM_ID, cid], c[px.TO_ID, cid]
         noise = jnp.float32(self.sigma) * _gaussian(src, dst, step.astype(jnp.int32))
         updated = weight - jnp.float32(self.lr) * (gradient + noise) * (
             jnp.float32(1.0) - gated
@@ -192,19 +206,6 @@ class UpgdUpdate(px.policies.UpdateConnPolicy[None]):
         return px.ConnWrite.of(
             (px.WEIGHT, updated), (UPGD_UTIL, utility), (UPGD_T, step)
         )
-
-    def outgoing(
-        self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: None,
-    ) -> px.ConnWrite:
-        """Return an empty write; UPGD does all its work in the incoming pass."""
-        del u, src, dst, c, cid, g
-        return px.ConnWrite.of()
 
 
 def set_global_eta(state: px.NetworkState[None]) -> px.NetworkState[None]:

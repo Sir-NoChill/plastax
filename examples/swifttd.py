@@ -415,11 +415,13 @@ class RecordActivations(px.policies.UpdateUnitPolicy):
 class SwiftTDUpdate(px.policies.UpdateConnPolicy):
     """The fused update on every edge into an output unit."""
 
+    combine = (px.monoid.sum_,) * 6
+
     def __init__(self, hp: SwiftTDParams, gamma_unit: int) -> None:
         self.hp = hp
         self.gamma_unit = gamma_unit
 
-    def incoming(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -427,31 +429,27 @@ class SwiftTDUpdate(px.policies.UpdateConnPolicy):
         c: px.ConnView,
         cid: px.ConnIdx,
         g: None,
-    ) -> px.ConnWrite:
-        del g
-        return swifttd_edge_update(
-            self.hp,
-            c,
-            cid,
-            delta=u[DELTA, dst],
-            tau=u[TAU_PREV, dst],
-            b=u[B_PREV, dst],
-            vd=u[VD_PREV, dst],
-            f=u[ACT_USED_PREV, src],
-            gamma_t=u[px.ACTIVATION, px.UnitIdx(jnp.int32(self.gamma_unit))],
+    ) -> tuple[jax.Array, ...]:
+        """Read the unit values the edge's update needs, at both its ends."""
+        del c, cid, g
+        return (
+            u[DELTA, dst],
+            u[TAU_PREV, dst],
+            u[B_PREV, dst],
+            u[VD_PREV, dst],
+            u[ACT_USED_PREV, src],
+            u[px.ACTIVATION, px.UnitIdx(jnp.int32(self.gamma_unit))],
         )
 
-    def outgoing(
-        self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: None,
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: None, total: tuple[jax.Array, ...]
     ) -> px.ConnWrite:
-        del u, src, dst, c, cid, g
-        return px.ConnWrite.of()
+        """The fused SwiftTD update of the edge, from those values."""
+        del g
+        delta, tau, b, vd, f, gamma_t = total
+        return swifttd_edge_update(
+            self.hp, c, cid, delta=delta, tau=tau, b=b, vd=vd, f=f, gamma_t=gamma_t
+        )
 
 
 def make_net(hp: SwiftTDParams, num_features: int) -> type[px.Network[None]]:

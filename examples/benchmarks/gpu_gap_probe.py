@@ -11,7 +11,7 @@ then reports, over ``reps`` calls:
 - ``pipelined``: ``max(reps, 50)`` calls back to back and one sync at the end,
   divided by the call count (device time, with dispatch overlapped).
 
-``GAP_SORT`` picks how `plastax.phases.total_order` sorts: ``auto`` (the
+``GAP_SORT`` picks how `plastax.phases._select.total_order` sorts: ``auto`` (the
 default: the library's own choice), ``comparison`` (always the four-key
 comparison sort) or ``radix`` (always the three stable one-key passes, which
 XLA lowers to CUB radix sorts on a GPU). Both give the same total order; the
@@ -44,8 +44,8 @@ import jax.numpy as jnp
 import numpy as np
 
 import plastax as px
-import plastax.phases as phases
-from plastax.phases import build_add_conn_phase
+from plastax.phases import _select
+from plastax.phases._add_conn import build_add_conn_phase
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import growth_bench as gb  # noqa: E402
@@ -57,7 +57,7 @@ def main() -> None:
     reps = int(sys.argv[5]) if len(sys.argv) > 5 else 21
     sort = os.environ.get("GAP_SORT", "auto")
     if sort != "auto":
-        phases.RADIX_TOTAL_ORDER_MIN = {"radix": 0, "comparison": 1 << 62}[sort]
+        _select.RADIX_TOTAL_ORDER_MIN = {"radix": 0, "comparison": 1 << 62}[sort]
     width = n // gb.LEVELS
     net = gb.make_net(gb.make_rule(strategy, p, width))
     frm, to = gb.layered_edges(n, c)

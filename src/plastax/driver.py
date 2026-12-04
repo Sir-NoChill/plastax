@@ -55,7 +55,8 @@ from jaxtyping import Array, Float
 from plastax import topo
 from plastax._types import Propagation
 from plastax.network import Network
-from plastax.phases import GrowthRemainder, StepInputs
+from plastax.phases import StepInputs
+from plastax.phases._claim import GrowthRemainder
 from plastax.state import NetworkState, NetworkStatic, grow_bucket, live_conn_count
 from plastax.step import StepFn, StepResult, make_growth_retry, make_step
 

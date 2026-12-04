@@ -118,7 +118,7 @@ class UnitRuns:
     whole run, the units of a run are on one level, and a run is either all
     inputs or holds none: so a pass may hold a unit column as one array for
     each run, read a block's end as a run's array and write a level's units
-    run by run (`plastax.dense.split`, `plastax.phases.build_dense_forward`).
+    run by run (`plastax.dense.split`, `plastax.phases._dense.build_dense_forward`).
 
     Attributes:
         bounds: The ids the runs start and stop at, ascending, from 0 to the

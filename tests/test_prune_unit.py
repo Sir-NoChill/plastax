@@ -25,7 +25,8 @@ import pytest
 
 import plastax as px
 from plastax import topo
-from plastax.phases import build_phases, plan_prune_fusion
+from plastax.phases import build_phases
+from plastax.phases._prune_fusion import plan_prune_fusion
 
 TRACE = px.UnitField[np.float32]("test/trace", default=0.25)
 COUNT = px.UnitField[np.int32]("test/count", default=7)

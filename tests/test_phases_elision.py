@@ -2,7 +2,7 @@
 
 Absent phases produce identical jaxprs to a hand-assembled subset (compare
 jax.make_jaxpr output structure). build_phases is a Python-level `if
-... : phases.append(...)` (phases.py), so an absent trait slot must
+... : phases.append(...)` (`plastax.phases`), so an absent trait slot must
 contribute exactly zero equations to the trace -- never a lax.cond branch
 that would show up as a `cond` primitive regardless of which side is live.
 
@@ -11,7 +11,7 @@ single opaque `jit`/`pjit` equation wrapping a nested closed jaxpr
 (confirmed empirically), which would make a top-level equation-count
 comparison vacuous. So these tests trace `build_phases`' composed output
 directly (the same fold make_step/step.py performs, minus the jit
-wrapper), which is the right boundary for a phases.py-level property
+wrapper), which is the right boundary for a `plastax.phases`-level property
 anyway.
 """
 

@@ -18,7 +18,8 @@ import pytest
 import plastax as px
 import plastax.layers as pxl
 from plastax.layers import BuildError, Dense, Units
-from plastax.phases import phase_scopes, plan_prune_fusion
+from plastax.phases._prune_fusion import plan_prune_fusion
+from plastax.phases._scopes import phase_scopes
 
 KEY = jax.random.key(0)
 SEEN = px.UnitField[np.float32]("seen")
@@ -1132,11 +1133,11 @@ def test_leaving_a_written_units_accumulator_alone_changes_nothing(
     A step compiled for the CPU leaves the reset out and one for a GPU keeps it
     (`phases.resets_written_accumulators`); this runs both here.
     """
-    import plastax.phases as phases
+    from plastax.phases import _walk
 
     states = []
     for reset in (True, False):
-        monkeypatch.setattr(phases, "resets_written_accumulators", lambda r=reset: r)
+        monkeypatch.setattr(_walk, "resets_written_accumulators", lambda r=reset: r)
         net = make()  # a new class each time, so a new compiled step
         built = Built(net)
         step = px.make_step(net, built.static, batch_size=batch, layout=layout)

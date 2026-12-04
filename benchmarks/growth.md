@@ -1,7 +1,7 @@
 # Growth benchmarks
 
 Time of one connection-growth phase (the add_conn phase that
-`plastax.phases.build_add_conn_phase` builds) for every growth strategy,
+`plastax.phases._add_conn.build_add_conn_phase` builds) for every growth strategy,
 against live units N, live connections C and proposals per proposer P, on
 CPU and GPU. The setup mirrors plastax-cpp's growth bench
 (`benchmarks/bench_growth.cpp` in that repository) point for point, so the

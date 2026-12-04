@@ -14,16 +14,19 @@ import numpy as np
 import pytest
 
 import plastax as px
-from plastax import phases, views
 from plastax import rng as rng_mod
+from plastax import views
 from plastax._types import DEAD, FROM_ID, LEVEL, TO_ID
-from plastax.phases import (
+from plastax.phases import _select
+from plastax.phases._candidates import (
     apply_validity,
     candidates_per_level,
+    candidates_propose_per_conn,
+    candidates_propose_per_unit,
     dedupe_live,
     dedupe_step,
-    select_per_segment,
 )
+from plastax.phases._select import select_per_segment, total_order
 
 
 def test_candidates_per_level_sources_at_level_dests_strictly_deeper() -> None:
@@ -192,7 +195,7 @@ def test_per_unit_candidates_lay_out_unit_major() -> None:
         del u, g, rng
         return i, (i + j + 1) % n_units, (i * 10 + j).astype(jnp.float32)
 
-    src, dst, score, ok = phases.candidates_propose_per_unit(
+    src, dst, score, ok = candidates_propose_per_unit(
         propose, u_view, None, p, n_units, seed=0, step=jnp.int32(0)
     )
     assert src.shape == (n_units * p,)
@@ -216,7 +219,7 @@ def test_per_unit_sites_draw_the_contracted_streams() -> None:
         del u, g
         return i, rng.uniform_int(n_units).astype(jnp.int32), jnp.float32(0.0)
 
-    _, dst, _, _ = phases.candidates_propose_per_unit(
+    _, dst, _, _ = candidates_propose_per_unit(
         propose, u_view, None, p, n_units, seed=seed, step=jnp.int32(step)
     )
     for i in range(n_units):
@@ -256,7 +259,7 @@ def test_per_conn_candidates_rank_by_src_dst_occurrence() -> None:
             jnp.asarray(src * 10 + dst, jnp.float32),
         )
 
-    src, dst, score, ok = phases.candidates_propose_per_conn(
+    src, dst, score, ok = candidates_propose_per_conn(
         propose, u_view, conns, None, p, n_units, seed=0, step=jnp.int32(0)
     )
     del seen
@@ -294,7 +297,7 @@ def test_per_conn_occurrence_distinguishes_parallel_edge_sites() -> None:
             jnp.float32(0.0),
         )
 
-    _, dst, _, _ = phases.candidates_propose_per_conn(
+    _, dst, _, _ = candidates_propose_per_conn(
         propose, u_view, conns, None, p, n_units, seed=seed, step=jnp.int32(step)
     )
     want = [
@@ -320,7 +323,7 @@ def _select_per_segment_reference(
     k: int,
 ) -> list[tuple[jax.Array, jax.Array]]:
     """One running count and one scatter per segment (the earlier form)."""
-    perm = phases.total_order(scores, src, dst)
+    perm = total_order(scores, src, dst)
     sorted_segment = segment[perm]
     winners = []
     for s in range(num_segments):
@@ -346,7 +349,7 @@ def test_select_per_segment_matches_one_pass_per_segment(
     k: int,
 ) -> None:
     if chunk_elements is not None:  # one segment per chunk
-        monkeypatch.setattr(phases, "_SEGMENT_RANK_ELEMENTS", chunk_elements)
+        monkeypatch.setattr(_select, "_SEGMENT_RANK_ELEMENTS", chunk_elements)
     rng = np.random.default_rng(seed)
     scores = jnp.asarray(rng.integers(0, 4, n).astype(np.float32))
     src = jnp.asarray(rng.integers(0, 9, n).astype(np.int32))

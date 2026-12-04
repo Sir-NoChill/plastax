@@ -76,7 +76,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import plastax as px
-from plastax.phases import build_add_conn_phase
+from plastax.phases._add_conn import build_add_conn_phase
 
 Globals = dict[str, jax.Array]
 

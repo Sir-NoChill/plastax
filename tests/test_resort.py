@@ -2,7 +2,7 @@
 
 recompute_levels vs host Kahn (initial_levels); resort produces sorted,
 compacted, correctly-capacitied buckets; the widened ScoreAddConn window
-(phases.py's build_add_conn_phase) can genuinely set needs_resort; the
+(`plastax.phases._add_conn.build_add_conn_phase`) can genuinely set needs_resort; the
 retrace-count contract: a level-preserving
 add/prune workload compiles exactly once, one resort recompiles exactly
 once more; a Driver end-to-end run exercises both escalation paths

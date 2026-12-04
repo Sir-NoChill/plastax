@@ -15,7 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import plastax as px
-from plastax import phases
+from plastax.phases._phases import build_update_conn_phase
 
 _INCOMING_MARK = -123.5
 
@@ -100,7 +100,7 @@ def test_dead_conns_are_never_updated_by_either_pass() -> None:
     static, state = builder.finalize()
     assert static.level_capacities[0] > 1  # real headroom beyond the 1 live edge
 
-    phase = phases.build_update_conn_phase(_OrderProbeNet, static)
+    phase = build_update_conn_phase(_OrderProbeNet, static)
     new_state, _ = phase(state, _DUMMY_INPUTS)
 
     dead = np.asarray(new_state.conns[0][px.DEAD.name])
@@ -134,7 +134,7 @@ def test_two_pass_sweeps_every_bucket_in_topological_mode() -> None:
     static, state = builder.finalize()
     assert len(static.level_capacities) == 3
 
-    phase = phases.build_update_conn_phase(_MarkNet, static)
+    phase = build_update_conn_phase(_MarkNet, static)
     new_state, _ = phase(state, _DUMMY_INPUTS)
 
     for bucket in new_state.conns:
@@ -268,7 +268,7 @@ def test_incoming_binds_dst_then_src_matching_oracle_convention() -> None:
     """incoming(u, dst, src, ...) <-> UC::UpdateIncomingConnection(UnitAlloc,
     ToId, FromId, ...) (dispatch_cpu.hpp:458)."""
     static, state = _build_endpoint_probe(_IncomingEndpointNet)
-    phase = phases.build_update_conn_phase(_IncomingEndpointNet, static)
+    phase = build_update_conn_phase(_IncomingEndpointNet, static)
     new_state, _ = phase(state, _DUMMY_INPUTS)
 
     weights = np.asarray(new_state.conns[0][px.WEIGHT.name])
@@ -282,7 +282,7 @@ def test_outgoing_binds_src_then_dst_matching_oracle_convention() -> None:
     """outgoing(u, src, dst, ...) <-> UC::UpdateOutgoingConnection(UnitAlloc,
     FromId, ToId, ...) (dispatch_cpu.hpp:466)."""
     static, state = _build_endpoint_probe(_OutgoingEndpointNet)
-    phase = phases.build_update_conn_phase(_OutgoingEndpointNet, static)
+    phase = build_update_conn_phase(_OutgoingEndpointNet, static)
     new_state, _ = phase(state, _DUMMY_INPUTS)
 
     weights = np.asarray(new_state.conns[0][px.WEIGHT.name])

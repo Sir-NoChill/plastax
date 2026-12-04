@@ -22,7 +22,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import plastax as px
-from plastax import phases
+from plastax.phases._product import nvidia_triton_available
 
 G = dict[str, jax.Array]
 MARKED = px.UnitField[np.int32]("check/marked")
@@ -112,7 +112,7 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=50)
     ap.add_argument("--predicate", choices=("marked", "hash"), default="marked")
     args = ap.parse_args()
-    if not phases.nvidia_triton_available():
+    if not nvidia_triton_available():
         raise SystemExit("needs an NVIDIA GPU with jax_triton installed")
     rng = np.random.default_rng(0)
     nl = args.layers

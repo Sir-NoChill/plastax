@@ -26,7 +26,18 @@ import numpy as np
 import pytest
 
 import plastax as px
-from plastax import phases
+from plastax.phases._claim import (
+    TRITON_CLAIM_BLOCK,
+    GrowthClaim,
+    free_block_counts,
+    free_block_length,
+    pipeline_claim,
+    regroup_free_counts,
+    triton_claim,
+    xla_claim,
+    xla_claim_buckets,
+)
+from plastax.phases._product import nvidia_triton_available
 
 _AGE = px.ConnField[np.int32]("test/age")  # written by init
 _TRACE = px.ConnField[np.float32]("test/trace", default=1.5)  # left at its default
@@ -330,7 +341,7 @@ def test_xla_claim_matches_the_pre_kernel_path(name: str) -> None:
 
 
 @pytest.mark.skipif(
-    not phases.nvidia_triton_available(), reason="needs an NVIDIA GPU + jax_triton"
+    not nvidia_triton_available(), reason="needs an NVIDIA GPU + jax_triton"
 )
 @pytest.mark.parametrize("name", sorted(_CONFIGS))
 def test_triton_claim_matches_xla_step_for_step(name: str) -> None:
@@ -339,7 +350,7 @@ def test_triton_claim_matches_xla_step_for_step(name: str) -> None:
 
 def _claim_case(
     rng: np.random.Generator, caps: tuple[int, ...], k: int, density: float
-) -> tuple[list[dict[str, jax.Array]], list[phases.GrowthClaim]]:
+) -> tuple[list[dict[str, jax.Array]], list[GrowthClaim]]:
     """Random buckets (uniform or clustered free slots) and candidates."""
     buckets, claims = [], []
     src = jnp.asarray(rng.integers(0, 1000, k, dtype=np.int32))
@@ -360,7 +371,7 @@ def _claim_case(
             }
         )
         claims.append(
-            phases.GrowthClaim(
+            GrowthClaim(
                 growable=jnp.asarray(rng.random(k) < rng.uniform(0.2, 1.0)),
                 violating=jnp.asarray(rng.random(k) < 0.002),
                 values={
@@ -390,7 +401,7 @@ def test_xla_claim_takes_the_first_free_slots_in_order(seed: int) -> None:
     for caps, k, density in _CLAIM_CASES:
         buckets, claims = _claim_case(rng, caps, k, density)
         for bucket, claim in zip(buckets, claims, strict=True):
-            new, overflowed, resort = phases.xla_claim(bucket, claim)
+            new, overflowed, resort = xla_claim(bucket, claim)
             dead = np.asarray(bucket[px.DEAD.name])
             grow = np.asarray(claim.growable)
             free = np.flatnonzero(dead)
@@ -413,7 +424,7 @@ def test_xla_claim_takes_the_first_free_slots_in_order(seed: int) -> None:
 
 
 @pytest.mark.skipif(
-    not phases.nvidia_triton_available(), reason="needs an NVIDIA GPU + jax_triton"
+    not nvidia_triton_available(), reason="needs an NVIDIA GPU + jax_triton"
 )
 @pytest.mark.parametrize("seed", range(3))
 @pytest.mark.parametrize("precomputed", [False, True])
@@ -421,7 +432,7 @@ def test_triton_claim_matches_xla_claim(seed: int, precomputed: bool) -> None:
     rng = np.random.default_rng(seed)
 
     def xla(buckets: Any, claims: Any) -> Any:
-        out = [phases.xla_claim(b, c) for b, c in zip(buckets, claims, strict=True)]
+        out = [xla_claim(b, c) for b, c in zip(buckets, claims, strict=True)]
         return (
             [o[0] for o in out],
             jnp.any(jnp.stack([o[1] for o in out])),
@@ -430,14 +441,11 @@ def test_triton_claim_matches_xla_claim(seed: int, precomputed: bool) -> None:
 
     def fused(buckets: Any, claims: Any) -> Any:
         counts = (
-            [
-                phases.free_block_counts(b[px.DEAD.name], phases.TRITON_CLAIM_BLOCK)
-                for b in buckets
-            ]
+            [free_block_counts(b[px.DEAD.name], TRITON_CLAIM_BLOCK) for b in buckets]
             if precomputed
             else None
         )
-        return phases.triton_claim(buckets, claims, block_counts=counts)
+        return triton_claim(buckets, claims, block_counts=counts)
 
     for caps, k, density in _CLAIM_CASES:
         buckets, claims = _claim_case(rng, caps, k, density)
@@ -457,11 +465,11 @@ def test_finer_free_counts_regroup_exactly(cap: int, max_block: int) -> None:
     # blocks; the XLA claim regroups them into its own.
     rng = np.random.default_rng(cap + max_block)
     dead = jnp.asarray(rng.random(cap) < 0.3)
-    fine = phases.free_block_counts(dead, max_block)
-    block = phases.free_block_length(cap, max_block)
+    fine = free_block_counts(dead, max_block)
+    block = free_block_length(cap, max_block)
     np.testing.assert_array_equal(
-        np.asarray(phases.regroup_free_counts(fine, block, cap)),
-        np.asarray(phases.free_block_counts(dead)),
+        np.asarray(regroup_free_counts(fine, block, cap)),
+        np.asarray(free_block_counts(dead)),
     )
 
 
@@ -476,18 +484,16 @@ def test_xla_claim_buckets_claims_each_bucket_as_if_alone(seed: int) -> None:
         buckets, claims = _claim_case(rng, caps, k, density)
         counts = [
             (
-                phases.free_block_counts(b[px.DEAD.name], phases.TRITON_CLAIM_BLOCK),
-                phases.free_block_length(cap, phases.TRITON_CLAIM_BLOCK),
+                free_block_counts(b[px.DEAD.name], TRITON_CLAIM_BLOCK),
+                free_block_length(cap, TRITON_CLAIM_BLOCK),
             )
             if i % 2
             else None
             for i, (b, cap) in enumerate(zip(buckets, caps, strict=True))
         ]
-        got, overflowed, resort = phases.xla_claim_buckets(
-            buckets, claims, free_counts=counts
-        )
+        got, overflowed, resort = xla_claim_buckets(buckets, claims, free_counts=counts)
         for i, (bucket, claim) in enumerate(zip(buckets, claims, strict=True)):
-            want = phases.xla_claim(bucket, claim)
+            want = xla_claim(bucket, claim)
             for name in want[0]:
                 np.testing.assert_array_equal(
                     np.asarray(got[i][name]), np.asarray(want[0][name])
@@ -500,7 +506,7 @@ def test_xla_claim_buckets_claims_each_bucket_as_if_alone(seed: int) -> None:
 
 def _pipeline_case(
     rng: np.random.Generator, cap: int, k: int, num_units: int
-) -> tuple[dict[str, jax.Array], phases.GrowthClaim, jax.Array, jax.Array, int]:
+) -> tuple[dict[str, jax.Array], GrowthClaim, jax.Array, jax.Array, int]:
     """A PIPELINE bucket with used dead slots below its mark and a tail."""
     tail_start = int(rng.integers(0, cap + 1))
     dead = np.ones(cap, bool)
@@ -513,7 +519,7 @@ def _pipeline_case(
     }
     unit_level = jnp.asarray(rng.integers(0, 5, num_units, dtype=np.int32))
     src = jnp.asarray(rng.integers(0, num_units, k, dtype=np.int32))
-    claim = phases.GrowthClaim(
+    claim = GrowthClaim(
         growable=jnp.asarray(rng.random(k) < rng.uniform(0.2, 1.0)),
         violating=jnp.asarray(rng.random(k) < 0.1),
         values={
@@ -527,7 +533,7 @@ def _pipeline_case(
 
 def _pipeline_oracle(
     bucket: dict[str, jax.Array],
-    claim: phases.GrowthClaim,
+    claim: GrowthClaim,
     cand_level: jax.Array,
     unit_level: jax.Array,
     tail_start: int,
@@ -572,7 +578,7 @@ def test_pipeline_claim_takes_own_dead_slots_then_the_tail(seed: int) -> None:
         bucket, claim, cand_level, unit_level, tail_start = _pipeline_case(
             rng, cap, k, num_units=40
         )
-        new, overflowed, resort, tail = phases.pipeline_claim(
+        new, overflowed, resort, tail = pipeline_claim(
             bucket, claim, cand_level, unit_level, jnp.int32(tail_start)
         )
         want, want_over, want_resort, want_tail = _pipeline_oracle(
@@ -599,8 +605,8 @@ def test_pipeline_claim_under_scheme_a_matches_one_device(seed: int) -> None:
     repl = PartitionSpec()
 
     def sharded(b: Any, grow: Any, viol: Any, vals: Any, lvl: Any, ul: Any) -> Any:
-        c = phases.GrowthClaim(growable=grow, violating=viol, values=vals)
-        return phases.pipeline_claim(
+        c = GrowthClaim(growable=grow, violating=viol, values=vals)
+        return pipeline_claim(
             b, c, lvl, ul, jnp.int32(tail_start), shard_axis="c", num_shards=4
         )
 
@@ -613,9 +619,7 @@ def test_pipeline_claim_under_scheme_a_matches_one_device(seed: int) -> None:
     got = run(
         bucket, claim.growable, claim.violating, claim.values, cand_level, unit_level
     )
-    want = phases.pipeline_claim(
-        bucket, claim, cand_level, unit_level, jnp.int32(tail_start)
-    )
+    want = pipeline_claim(bucket, claim, cand_level, unit_level, jnp.int32(tail_start))
     for name in bucket:
         np.testing.assert_array_equal(
             np.asarray(got[0][name]), np.asarray(want[0][name])

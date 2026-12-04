@@ -18,7 +18,7 @@ plastax is layered. Lower layers never import upper ones.
    builder.py           step.py      (assemble + jit + donate + shard_map)
       │                   │
       └───────┬───────────┤
-              │        phases.py      (declared policies ──▶ ordered pure phases; elision)
+              │        phases/        (declared policies ──▶ ordered pure phases; elision)
               │           │
    topology.py│        sweep.py       (gather→vmap map→segment_reduce→apply)
    shard.py   │        topo.py        (levels, resort, capacity)
@@ -107,7 +107,7 @@ One bucket at a time: **gather → vmapped map → segment_reduce → masked app
   (`sweep.py:280`, `:395`) are one-shot (identity-in, finalize-all) — correct
   only for a single-bucket **pipeline** sweep. **Topological** mode instead
   composes `build_forward_accumulate`/`build_forward_apply` (and backward
-  counterparts) across a bucket loop in `phases.py`, carrying a per-unit
+  counterparts) across a bucket loop in `phases/_walk.py`, carrying a per-unit
   accumulator so a unit finalizes only after every bucket that can feed it
   (skip connections may live in any earlier bucket).
 - **Direction pairing.** Forward accumulates into `TO_ID` (destination);
@@ -225,9 +225,22 @@ plastax-cpp the same contract holds: `CalculateLoss` returns the scalar
 const accessor; its built-in losses declare the accumulator itself as their
 seed field, which is how that library hands the seed to the backward pass.
 
-### Assembly (`phases.py`)
+### Assembly (`phases/`)
 
-`build_phases(net, static, *, overflow_sink, prune_fusion, growth, remainder_sink)` (`phases.py`) emits an ordered
+`phases/__init__.py` exports the entry points only (`build_phases`,
+`build_batched_phases`, `BatchedPhases`, `Phase`, `StepInputs`); the phases are
+built in private modules beside it. `_phases.py` holds the per-phase builders;
+`_walk.py` the level walk over connection rows and whole unit columns (dense
+blocks in a network with rows send there too); `_dense.py` what is specific
+to dense blocks (their update, and the passes of a network with no rows on unit
+columns held by their runs); `_update.py` the connection update on rows;
+`_prune_fusion.py` pruning fused into the forward pass; `_claim.py`,
+`_candidates.py`, `_select.py` and `_add_conn.py` connection growth;
+`_scopes.py` and `_product.py` what they share. A batched step's passes run
+by `_dense.build_dense_passes` when `_dense.runs_dense_forward` (and
+`runs_dense_backward`) hold, and by the walk otherwise.
+
+`build_phases(net, static, *, overflow_sink, prune_fusion, growth, remainder_sink)` (`phases/__init__.py`) emits an ordered
 tuple of pure `state → (state, loss_contribution)` phase functions in the
 **fixed order**:
 
@@ -420,11 +433,11 @@ Use this table first. The overwhelmingly common case is the top row.
 | I want to add… | Touch | Do NOT touch | Notes |
 |---|---|---|---|
 | A **learning rule / plasticity algorithm** (Hebbian, a new forward/backward, a loss, a prune or grow policy) | A **new policy class** implementing an existing Protocol, in an example or a user module | Any framework module | Assign it as a class attribute on a `Network` subclass; validation is automatic. This needs **no core change**. Use the `plastax-algorithm-scaffold` skill. |
-| A **new optimizer** | `optim/_<name>.py` + register in `optim/__init__.py` | `network.py`, `phases.py`, `step.py` | Implement the `Optimizer` bundle: `conn_fields` (`opt/…` columns, default 0), `unit_fields`, `needs_step_counter`, `update()`. Subclass `GradientContribution` and write the `step`. See §7. |
+| A **new optimizer** | `optim/_<name>.py` + register in `optim/__init__.py` | `network.py`, `phases/`, `step.py` | Implement the `Optimizer` bundle: `conn_fields` (`opt/…` columns, default 0), `unit_fields`, `needs_step_counter`, `update()`. Subclass `GradientContribution` and write the `step`. See §7. |
 | A **new topology generator** | `topology.py` | `builder.py`, `state.py` | Return a `Block` (`num_units` + `edges(key, offset_in, offset_out)→EdgeSet`). Host-side numpy only; sets *initial* weights only. |
 | A **new named monoid** | `monoid.py` (`_Named`, the four reducer/identity/pairwise/collective tables) | anything arena-aware | Keep it pure algebra. Do not un-guard the generic `(op, identity)` path without real lowering. |
-| A **new phase category** (beyond the ten slots) | `policies/` (Protocol) and `network.py` (slot) **then** `phases.py` (`_build_<name>_phase` + wire into `build_phases`, deciding order) **then** likely `sweep.py` helpers | `step.py`, `topo.py` | Rare. `step.py`/`topo.py` are generic over the phase list. |
-| A **new propagation/scheduling strategy** (neither pipeline-flat nor topological-level-walk) | `phases.py` forward/backward branch, `_types.Propagation`, `topo.py` bucket-count derivation | — | Rare and invasive. |
+| A **new phase category** (beyond the ten slots) | `policies/` (Protocol) and `network.py` (slot) **then** `phases/` (`_build_<name>_phase` in `_phases.py` + wire into `build_phases` in `__init__.py`, deciding order) **then** likely `sweep.py` helpers | `step.py`, `topo.py` | Rare. `step.py`/`topo.py` are generic over the phase list. |
+| A **new propagation/scheduling strategy** (neither pipeline-flat nor topological-level-walk) | `phases/_phases.py` forward/backward branch, `_types.Propagation`, `topo.py` bucket-count derivation | — | Rare and invasive. |
 | **Arena layout** change (a new built-in column, bucket shape) | `state.py` (+ `_types.py` for a shared column) | `sweep.py` algorithm logic | A `NetworkStatic` field change is a retrace/cache-key change. |
 | A **new accessor space** | `views.py` | — | Keep views pure and dict-backed; do not pytree-register write records. |
 | **Caching / jit / donation / Scheme-A sharding** mechanics | `step.py` | any per-algorithm logic | `step.py` must stay algorithm-agnostic. |

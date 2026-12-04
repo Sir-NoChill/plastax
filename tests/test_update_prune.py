@@ -5,7 +5,7 @@ accordingly, derived from the mask rather than stored). UpdateConn's OWN
 incoming/outgoing two-pass ordering is already fully exercised by
 test_update_conn.py; this file additionally confirms that ordering holds
 when prune_conn runs AFTERWARD in the SAME step
-(phases.py module docstring's phase order: ... update_conn, prune_conn,
+(the `plastax.phases` docstring's phase order: ... update_conn, prune_conn,
 ...) -- i.e. prune_conn's predicate observes update_conn's FRESH write,
 not a stale pre-step snapshot.
 """
@@ -145,7 +145,7 @@ class _DecayThenPruneNet(px.Network[None]):
 
 
 def test_update_conn_runs_before_prune_conn_so_pruning_sees_the_fresh_weight() -> None:
-    """Phase order (phases.py module docstring): forward, loss, backward,
+    """Phase order (the `plastax.phases` docstring): forward, loss, backward,
     update_conn, prune_conn, add_conn, reset_global. Conn A starts at 2.5:
     ABOVE _COMPOSE_THRESHOLD before decay, AT-OR-BELOW it after -- so it is
     pruned only if prune_conn's predicate reads update_conn's fresh

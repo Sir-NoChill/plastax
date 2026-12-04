@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 
 import plastax as px
-from plastax import phases
+from plastax.phases._add_conn import build_add_conn_phase
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts/parity"))
 import reference as ref  # noqa: E402
@@ -126,7 +126,7 @@ def _live(state: Any) -> list[tuple[int, int]]:
 
 def _grown(net: type[px.Network[Any]], globals_: Any = None) -> list[tuple[int, int]]:
     static, state = _build(net, globals_)
-    new_state, _ = phases.build_add_conn_phase(net, static)(state, _INPUTS)
+    new_state, _ = build_add_conn_phase(net, static)(state, _INPUTS)
     grown = _live(new_state)
     for pair in _live(state):
         grown.remove(pair)
@@ -241,12 +241,12 @@ def test_on_overflow_error_raises_and_flag_does_not() -> None:
     import dataclasses
 
     tight = dataclasses.replace(state, conns=(bucket, *state.conns[1:]))
-    flagged, _ = phases.build_add_conn_phase(flagging, static)(tight, _INPUTS)
+    flagged, _ = build_add_conn_phase(flagging, static)(tight, _INPUTS)
     assert bool(flagged.overflow)
 
     erroring = _net(type("_Err", (_Base,), {**every, "on_overflow": "error"})())
     with pytest.raises(Exception, match="overflow"):
-        out, _ = phases.build_add_conn_phase(erroring, static)(tight, _INPUTS)
+        out, _ = build_add_conn_phase(erroring, static)(tight, _INPUTS)
         jax.block_until_ready(out.conns)
 
 
@@ -416,4 +416,4 @@ def test_shortlist_per_level_is_topological_only() -> None:
     net = _net(rule, propagation=px.Propagation.PIPELINE)
     static, _ = _build(_net(_Base()))
     with pytest.raises(ValueError, match="topological-only"):
-        phases.build_add_conn_phase(net, static)
+        build_add_conn_phase(net, static)

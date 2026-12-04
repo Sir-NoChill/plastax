@@ -32,19 +32,16 @@ from plastax._types import DEAD, WEIGHT_INDEX, ConnIdx, UnitIdx
 from plastax.layers._growth import default_selection, proposes_weights
 from plastax.layers._scope import GrowScope
 from plastax.network import Network
-from plastax.phases import (
-    GrowthClaim,
-    Phase,
-    StepInputs,
+from plastax.phases import Phase, StepInputs
+from plastax.phases._candidates import (
     _clamp_proposals,
     _propose_rngs,
-    commit_values,
     dedupe_live,
     dedupe_step,
-    phase_scopes,
-    select,
-    xla_claim,
 )
+from plastax.phases._claim import GrowthClaim, xla_claim
+from plastax.phases._scopes import phase_scopes
+from plastax.phases._select import commit_values, select
 from plastax.policies import ProposeAddConnPolicy
 from plastax.state import (
     Columns,

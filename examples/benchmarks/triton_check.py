@@ -17,8 +17,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from plastax import phases
 from plastax._types import DEAD, FROM_ID, TO_ID, WEIGHT
+from plastax.phases._product import (
+    nvidia_triton_available,
+    triton_bucket_product,
+    xla_bucket_product,
+)
 
 
 def main() -> None:
@@ -29,7 +33,7 @@ def main() -> None:
     ap.add_argument("--dead", type=float, default=0.05)
     ap.add_argument("--reps", type=int, default=50)
     args = ap.parse_args()
-    if not phases.nvidia_triton_available():
+    if not nvidia_triton_available():
         raise SystemExit("needs an NVIDIA GPU with jax_triton installed")
     rng = np.random.default_rng(0)
     n, e = args.units, args.edges
@@ -58,12 +62,12 @@ def main() -> None:
         x = jnp.asarray(rng.standard_normal((n, b)).astype(np.float32))
         for name, rows, cols in directions:
             tri = jax.jit(
-                lambda bk, x, rows=rows, cols=cols: phases.triton_bucket_product(
+                lambda bk, x, rows=rows, cols=cols: triton_bucket_product(
                     bk, x, n, rows=rows, cols=cols
                 )
             )
             xla = jax.jit(
-                lambda bk, x, rows=rows, cols=cols: phases.xla_bucket_product(
+                lambda bk, x, rows=rows, cols=cols: xla_bucket_product(
                     bk, x, n, rows=rows, cols=cols
                 )
             )

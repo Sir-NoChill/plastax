@@ -485,7 +485,7 @@ def test_grow_propose_golden(name: str) -> None:
     """The propose pipeline reproduces the reference commit set exactly."""
     import dataclasses
 
-    from plastax.phases import build_add_conn_phase
+    from plastax.phases._add_conn import build_add_conn_phase
 
     doc = _load(f"{name}.json")
     params = doc["params"]
@@ -755,7 +755,7 @@ def _score_net(
     # Growth reads the batch-mean state under batching: reduce the recorded
     # per-sample activations with px's own batch reduction.
     if "batch_activations" in doc:
-        from plastax.phases import reduce_batch_units
+        from plastax.phases._scopes import reduce_batch_units
 
         per_sample = jnp.asarray(doc["batch_activations"], jnp.float32)
         batched = {
@@ -784,7 +784,7 @@ def _score_net(
 def _grow_once(
     doc: dict[str, Any], *, step_cap: int | None, free_at: dict[int, int]
 ) -> tuple[list[tuple[int, int, float]], Any]:
-    from plastax.phases import build_add_conn_phase
+    from plastax.phases._add_conn import build_add_conn_phase
 
     net, static, state = _score_net(doc, step_cap=step_cap, free_at=free_at)
     before = _live_pairs(state)
@@ -853,7 +853,7 @@ def _want_commits(expect: dict[str, Any]) -> list[tuple[int, int, float]]:
 
 def _grow_diff(net: Any, static: Any, state: Any) -> tuple[list[Any], Any]:
     """Run the real growth phase; return the committed edges and new state."""
-    from plastax.phases import build_add_conn_phase
+    from plastax.phases._add_conn import build_add_conn_phase
 
     before = _live_pairs(state)
     phase = build_add_conn_phase(net, static)
@@ -873,7 +873,7 @@ def test_grow_claim_topological_golden(name: str) -> None:
     (`build_growth_retry`) at the attempt's step; together they commit the
     golden's `step_growth`, one claim over buckets that large from the start.
     """
-    from plastax.phases import build_add_conn_phase, build_growth_retry
+    from plastax.phases._add_conn import build_add_conn_phase, build_growth_retry
     from plastax.state import grow_bucket, live_conn_count
 
     doc = _load(f"{name}.json")
@@ -1106,7 +1106,7 @@ def _unit_golden_state(
 @pytest.mark.parametrize("name", sorted(_ENFORCED_UNIT))
 def test_unit_lifecycle_golden(name: str) -> None:
     """The unit phases reproduce the reference units, edges and flags exactly."""
-    from plastax.phases import (
+    from plastax.phases._phases import (
         build_add_unit_phase,
         build_prune_unit_phase,
         build_update_unit_phase,

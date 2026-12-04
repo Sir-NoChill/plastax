@@ -20,7 +20,15 @@ import numpy as np
 import pytest
 
 import plastax as px
-from plastax import phases
+from plastax.phases import _claim
+from plastax.phases._claim import free_block_counts
+from plastax.phases._product import nvidia_triton_available
+from plastax.phases._prune_fusion import (
+    _flat_labels,
+    _PredicateTranslator,
+    _Untranslatable,
+    plan_prune_fusion,
+)
 
 _WIDTH = 24
 _LAYERS = 3
@@ -348,7 +356,7 @@ def test_predicate_reading_a_written_field_is_not_fused(
     net = _net(prune, add=_Grow(), train=train)
     static, state = _build(net)
     for engine in ("auto", "triton", "xla"):
-        plan = phases.plan_prune_fusion(net, static, state.globals_, engine=engine)
+        plan = plan_prune_fusion(net, static, state.globals_, engine=engine)
         assert not plan.fused, plan
         assert why in plan.reason, plan
     step = px.make_step(net, static, fuse_prune="xla")
@@ -387,17 +395,17 @@ def test_forwarded_field_must_not_read_a_forward_written_column() -> None:
         extra_unit_fields = (PRUNED, FIRED, TRACE)
 
     static, state = _build(Net)
-    plan = phases.plan_prune_fusion(Net, static, state.globals_, engine="xla")
+    plan = plan_prune_fusion(Net, static, state.globals_, engine="xla")
     assert not plan.fused and FIRED.name in plan.reason, plan
 
 
 def test_auto_keeps_two_passes_without_the_triton_kernel() -> None:
     net = _net(_MarkedPrune(), add=_Propose())
     static, state = _build(net)
-    plan = phases.plan_prune_fusion(net, static, state.globals_)
-    if not phases.nvidia_triton_available():
+    plan = plan_prune_fusion(net, static, state.globals_)
+    if not nvidia_triton_available():
         assert not plan.fused and "two-pass" in plan.reason
-    off = phases.plan_prune_fusion(_net(_MarkedPrune()), static, state.globals_)
+    off = plan_prune_fusion(_net(_MarkedPrune()), static, state.globals_)
     assert off.engine in (None, "triton")
 
 
@@ -411,7 +419,7 @@ def test_off_and_unknown_engine() -> None:
     with pytest.raises((ValueError, TypeError), match="fuse_prune"):
         px.make_step(net, static, fuse_prune="sometimes")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="engine"):
-        phases.plan_prune_fusion(net, static, state.globals_, engine="sometimes")
+        plan_prune_fusion(net, static, state.globals_, engine="sometimes")
 
 
 def _translate(prune: px.policies.PruneConnPolicy, net: type[px.Network[G]]) -> Any:
@@ -428,7 +436,7 @@ def _translate(prune: px.policies.PruneConnPolicy, net: type[px.Network[G]]) -> 
         return prune.predicate(px.UnitView(u), px.ConnView(c), cid, g)
 
     closed = jax.make_jaxpr(pred)(*args)
-    return phases._PredicateTranslator(closed, phases._flat_labels(args)).build()
+    return _PredicateTranslator(closed, _flat_labels(args)).build()
 
 
 def test_translator_accepts_exact_integer_predicates() -> None:
@@ -447,12 +455,12 @@ class _ScaledPrune(px.policies.PruneConnPolicy):
 
 
 def test_translator_rejects_inexact_float_arithmetic() -> None:
-    with pytest.raises(phases._Untranslatable, match="mul"):
+    with pytest.raises(_Untranslatable, match="mul"):
         _translate(_ScaledPrune(), _net(_ScaledPrune()))
 
 
 @pytest.mark.skipif(
-    not phases.nvidia_triton_available(), reason="needs an NVIDIA GPU + jax_triton"
+    not nvidia_triton_available(), reason="needs an NVIDIA GPU + jax_triton"
 )
 @pytest.mark.parametrize("align", [256, 1024])
 @pytest.mark.parametrize(
@@ -476,13 +484,13 @@ def test_fused_counts_feed_the_triton_claim(
     # forward's summation order).
     static, state = _build(net, align=align)
     recounts: list[int] = []
-    counting = phases.free_block_counts
+    counting = free_block_counts
 
     def spy(dead: jax.Array, max_block: int = 1024) -> jax.Array:
         recounts.append(max_block)
         return counting(dead, max_block)
 
-    monkeypatch.setattr(phases, "free_block_counts", spy)
+    monkeypatch.setattr(_claim, "free_block_counts", spy)
     wired = px.make_step(net, static, fuse_prune="triton", growth="triton")
     plain = px.make_step(net, static, fuse_prune="off", growth="xla")
     rng = np.random.default_rng(7)

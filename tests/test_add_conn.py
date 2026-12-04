@@ -26,7 +26,8 @@ import jax.numpy as jnp
 import numpy as np
 
 import plastax as px
-from plastax import phases
+from plastax.phases._add_conn import build_add_conn_phase
+from plastax.phases._claim import count_free_blocks, live_pair_member, nth_free_slot
 from plastax.state import live_conn_count
 
 _DUMMY_INPUTS = px.StepInputs(inputs=jnp.zeros((0,), dtype=jnp.float32), targets=None)
@@ -141,7 +142,7 @@ def test_prefix_sum_slot_claim_lands_new_edges_in_the_bucket_dead_slots() -> Non
     static, state = _build_net(_AddConnNet)
     state = _with_marker_activations(state)
 
-    phase = phases.build_add_conn_phase(_AddConnNet, static)
+    phase = build_add_conn_phase(_AddConnNet, static)
     new_state, _ = phase(state, _DUMMY_INPUTS)
 
     bucket = new_state.conns[0]
@@ -185,9 +186,7 @@ def test_overflow_flag_set_and_excess_candidates_dropped_not_miswritten() -> Non
     assert bool(small_state.conns[0][px.DEAD.name][5])
 
     overflow_sink: list[jax.Array] = [jnp.bool_(False)]
-    phase = phases.build_add_conn_phase(
-        _AddConnNet, small_static, overflow_sink=overflow_sink
-    )
+    phase = build_add_conn_phase(_AddConnNet, small_static, overflow_sink=overflow_sink)
     new_state, _ = phase(small_state, _DUMMY_INPUTS)
 
     assert bool(overflow_sink[0]) is True
@@ -217,7 +216,7 @@ def test_overflow_flag_set_and_excess_candidates_dropped_not_miswritten() -> Non
 def test_added_edge_participates_in_the_next_forward_sweep() -> None:
     """End to end: step 1's forward computes DST's anchor-only activation,
     which step 1's OWN add_conn phase then scores against (phase order,
-    phases.py module docstring: forward runs before add_conn in the SAME
+    the `plastax.phases` docstring: forward runs before add_conn in the SAME
     step) to pick the top-3 (SRC, dst) edges; step 2's forward is the first
     sweep that can observe them, since they did not exist during step 1's
     own forward pass."""
@@ -260,7 +259,7 @@ def test_pipeline_mode_adds_land_in_the_single_bucket_and_never_resort() -> None
     needs_resort stays False here for the SAME reason as the TOPOLOGICAL
     test above (_SRC_BONUS keeps the actually-committed top-3 confined to
     the level-preserving (SRC, dst) edges), not because PIPELINE mode
-    structurally forbids it (phases.py's build_add_conn_phase docstring:
+    structurally forbids it (`build_add_conn_phase`'s docstring:
     the level-reassignment formula does not distinguish propagation
     mode).
     """
@@ -268,7 +267,7 @@ def test_pipeline_mode_adds_land_in_the_single_bucket_and_never_resort() -> None
     assert len(static.level_capacities) == 1
     state = _with_marker_activations(state)
 
-    phase = phases.build_add_conn_phase(_PipelineAddConnNet, static)
+    phase = build_add_conn_phase(_PipelineAddConnNet, static)
     new_state, _ = phase(state, _DUMMY_INPUTS)
 
     bucket = new_state.conns[0]
@@ -319,7 +318,7 @@ def test_add_conn_never_grows_a_duplicate_of_a_live_edge() -> None:
     static, state = _build_net(_NoBonusAddConnNet)
     state = _with_marker_activations(state)
 
-    phase = phases.build_add_conn_phase(_NoBonusAddConnNet, static)
+    phase = build_add_conn_phase(_NoBonusAddConnNet, static)
     new_state, _ = phase(state, _DUMMY_INPUTS)
 
     bucket = new_state.conns[0]
@@ -379,7 +378,7 @@ def test_add_conn_candidate_shortlist_restricts_growth_to_top_m_units() -> None:
     static, state = _build_net(_ShortlistAddConnNet)
     state = _with_marker_activations(state)
 
-    phase = phases.build_add_conn_phase(_ShortlistAddConnNet, static)
+    phase = build_add_conn_phase(_ShortlistAddConnNet, static)
     new_state, _ = phase(state, _DUMMY_INPUTS)
 
     bucket = new_state.conns[0]
@@ -431,7 +430,7 @@ def test_veto_score_is_never_committed_even_with_free_slots() -> None:
     static, state = _build_net(_DeeperOnlyNet)
     state = _with_marker_activations(state)
 
-    phase = phases.build_add_conn_phase(_DeeperOnlyNet, static)
+    phase = build_add_conn_phase(_DeeperOnlyNet, static)
     new_state, _ = phase(state, _DUMMY_INPUTS)
 
     bucket = new_state.conns[0]
@@ -524,7 +523,7 @@ def _bucket0_new_edges(
     net: type[px.Network[None]],
 ) -> set[tuple[int, int]]:
     static, state = _build_3level(net)
-    phase = phases.build_add_conn_phase(net, static)
+    phase = build_add_conn_phase(net, static)
     new_state, _ = phase(state, _DUMMY_INPUTS)
     bucket = new_state.conns[0]  # source-level-0 edges: the input->hidden transition
     dead = np.asarray(bucket[px.DEAD.name])
@@ -560,9 +559,7 @@ def test_live_pair_member_is_exact_past_the_int32_pair_id_bound() -> None:
     cand_src = jnp.asarray([61357, 0, 5, 9, 69999], dtype=jnp.int32)
     cand_dst = jnp.asarray([0, 22704, 6, 9, 69999], dtype=jnp.int32)
 
-    member = phases.live_pair_member(
-        from_id, to_id, dead, cand_src, cand_dst, _WIDE_UNITS
-    )
+    member = live_pair_member(from_id, to_id, dead, cand_src, cand_dst, _WIDE_UNITS)
 
     # The colliding pair is absent; the live pairs are found; a dead row is not
     # live; the maximal id pair is absent.
@@ -588,7 +585,7 @@ def test_live_pair_member_matches_a_set_oracle_on_both_id_paths() -> None:
             [dst[pick], rng.integers(0, num_units, num_cand // 2)]
         ).astype(np.int32)
 
-        member = phases.live_pair_member(
+        member = live_pair_member(
             jnp.asarray(src),
             jnp.asarray(dst),
             jnp.asarray(dead),
@@ -615,11 +612,9 @@ def test_two_level_free_slot_search_matches_a_numpy_oracle() -> None:
             if free.size == 0:
                 continue
             ranks = np.arange(free.size, dtype=np.int32)  # every rank
-            blocks, block = phases.count_free_blocks(jnp.asarray(dead))
+            blocks, block = count_free_blocks(jnp.asarray(dead))
             assert int(blocks[-1]) == free.size
-            got = phases.nth_free_slot(
-                jnp.asarray(dead), blocks, block, jnp.asarray(ranks)
-            )
+            got = nth_free_slot(jnp.asarray(dead), blocks, block, jnp.asarray(ranks))
             np.testing.assert_array_equal(
                 np.asarray(got), free, err_msg=f"cap={cap} rate={rate}"
             )
@@ -649,7 +644,7 @@ def test_driver_regrows_a_pipeline_bucket_whose_tail_ran_out() -> None:
     )
 
     # The attempt alone: one of three level-0 winners fits the tail.
-    attempt, _ = phases.build_add_conn_phase(_PipelineAddConnNet, static)(
+    attempt, _ = build_add_conn_phase(_PipelineAddConnNet, static)(
         _with_marker_activations(state), _DUMMY_INPUTS
     )
     assert bool(attempt.overflow) and int(attempt.grown) == 1

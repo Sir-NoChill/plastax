@@ -75,7 +75,7 @@ project's own docs win over any generic default here: `.agents/invariants.md`,
 
 - Does the change duplicate logic that already exists (a sweep idiom, a
   prefix-sum slot-claim, a masked merge, the delta rule, a monoid fold)? Grep
-  before answering — copies hide across `sweep.py`/`phases.py`/`topo.py`.
+  before answering — copies hide across `sweep.py`/`phases/`/`topo.py`.
 - Worse: are copies of the "same" rule subtly **diverged** (a different tolerance,
   a different identity, a different direction)? Diverged copies are latent bugs.
 - Is a symptom patched with a stacked `if` instead of fixing the root cause?

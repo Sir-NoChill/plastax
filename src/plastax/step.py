@@ -22,21 +22,18 @@ from plastax import dense
 from plastax._types import ACTIVATION, Propagation
 from plastax.distributed import refuse_sharded_layers, scheme_a_mesh
 from plastax.network import Network
-from plastax.phases import (
-    GrowthRemainder,
-    Phase,
+from plastax.phases import Phase, StepInputs, build_batched_phases, build_phases
+from plastax.phases._add_conn import build_growth_retry
+from plastax.phases._claim import GrowthRemainder
+from plastax.phases._phases import per_sample_written_fields
+from plastax.phases._product import nvidia_triton_available
+from plastax.phases._prune_fusion import (
     PruneFusionPlan,
     PruneFusionRecord,
-    StepInputs,
-    build_batched_phases,
-    build_growth_retry,
-    build_phases,
-    nvidia_triton_available,
-    per_sample_written_fields,
     plan_prune_fusion,
-    reduce_batch_units,
-    resolved_conns,
 )
+from plastax.phases._scopes import reduce_batch_units
+from plastax.phases._update import resolved_conns
 from plastax.policies import batch_written_reduction
 from plastax.state import NetworkState, NetworkStatic
 

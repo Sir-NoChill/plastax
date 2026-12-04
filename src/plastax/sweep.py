@@ -16,7 +16,7 @@ so the sweep is split into two composable primitives: `*_accumulate`
 accumulator reset per finalized unit). `build_forward_sweep`/
 `build_backward_sweep` keep their original signatures and behaviour as
 one-shot compositions of these two primitives (identity accumulator in,
-finalize every live unit); phases.py's topological walk composes them
+finalize every live unit); the topological walk of `plastax.phases._walk` composes them
 directly across the bucket loop instead.
 
 `build_conn_update` is the primitive for connection updates: a contribution

@@ -17,7 +17,7 @@ import pytest
 
 import plastax as px
 from plastax.layers import BuildError, Dense
-from plastax.phases import plan_prune_fusion
+from plastax.phases._prune_fusion import plan_prune_fusion
 
 from . import test_shared_weights as sw
 

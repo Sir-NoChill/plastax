@@ -30,7 +30,7 @@ import numpy as np
 
 import plastax as px
 import plastax.layers as pxl
-from plastax.phases import phase_scopes
+from plastax.phases._scopes import phase_scopes
 
 GRAD = px.UnitField[np.float32]("grad")
 SEED = px.UnitField[np.float32]("seed")

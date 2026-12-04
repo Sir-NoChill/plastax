@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 import plastax as px
-from plastax.phases import plan_prune_fusion
+from plastax.phases._prune_fusion import plan_prune_fusion
 
 GRAD = px.UnitField[np.float32]("test/grad")
 LOSS_GRAD = px.UnitField[np.float32]("test/loss_grad")

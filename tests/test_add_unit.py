@@ -23,7 +23,7 @@ import numpy as np
 import pytest
 
 import plastax as px
-from plastax.phases import build_add_unit_phase
+from plastax.phases._phases import build_add_unit_phase
 
 SPAWN = px.UnitField[np.int32]("test/spawn")
 OFFSET = px.UnitField[np.int32]("test/offset", default=1)

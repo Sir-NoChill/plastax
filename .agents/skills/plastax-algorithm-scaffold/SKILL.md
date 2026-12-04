@@ -27,7 +27,7 @@ docs, and commit the repo requires.
 > **A new plasticity algorithm is almost always just a new policy class
 > implementing an existing Protocol, assigned as a class attribute on a
 > `Network` subclass. It touches NO framework module.** You only edit
-> `network.py`/`policies/`/`phases.py`/`sweep.py` if you need a phase *category* that does
+> `network.py`/`policies/`/`phases/`/`sweep.py` if you need a phase *category* that does
 > not already exist.
 
 ## Step 0 — Classify the contribution
@@ -40,7 +40,7 @@ Pick the row; it decides everything downstream.
 | An optimizer (sgd/adam-like weight update) | **Optimizer bundle** | `optim/_<name>.py` + `optim/__init__.py` | §B |
 | A layer / connectivity generator | **Topology generator** | `topology.py` | §C |
 | A new reduction for accumulators | **Named monoid** | `monoid.py` | §D |
-| A phase category beyond the ten slots | **New phase** (rare, invasive) | `policies/` + `network.py` → `phases.py` → maybe `sweep.py` | §E |
+| A phase category beyond the ten slots | **New phase** (rare, invasive) | `policies/` + `network.py` → `phases/` → maybe `sweep.py` | §E |
 
 Confirm the classification and the commit **scope** (`docs/development/scopes.md`) with the user
 before implementing if there is any ambiguity.
@@ -372,9 +372,10 @@ named monoid.
 Only when the algorithm needs a phase that is not one of the ten. In order:
 1. `policies/`: add a `@runtime_checkable` Protocol; `network.py`: add an optional
    `Network` class attribute and extend `_validate_traits`.
-2. `phases.py`: add `_build_<name>_phase` and wire it into `build_phases`'s
-   ordered list — **decide its position** relative to the existing ten and
-   justify it (it changes what later phases can read).
+2. `phases/_phases.py`: add `_build_<name>_phase`, and wire it into the
+   ordered list of `build_phases` (`phases/__init__.py`) — **decide its
+   position** relative to the existing ten and justify it (it changes what
+   later phases can read).
 3. `sweep.py`: add the low-level gather/reduce/apply helper if the phase needs
    one not already there.
 4. `step.py`/`topo.py` need no change (generic over the phase list / static).
@@ -425,6 +426,6 @@ Do not consider the change done until:
 - A topology generator that assumes local 0-based ids or sets a learning rule
   (§C).
 - Putting orchestration (bucket loop, retrace) inside a policy — that lives in
-  `phases.py`/`driver.py`, not in your class.
+  `phases/`/`driver.py`, not in your class.
 - Adding to `__all__` without a docs entry, or a public break without a
   changelog entry.

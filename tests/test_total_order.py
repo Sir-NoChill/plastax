@@ -20,10 +20,14 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from plastax import phases
-from plastax.phases import comparison_total_order, radix_total_order, total_order
+from plastax.phases._select import (
+    PACKED_ID_BOUND,
+    comparison_total_order,
+    radix_total_order,
+    total_order,
+)
 
-_BOUND = phases.PACKED_ID_BOUND
+_BOUND = PACKED_ID_BOUND
 # Ids at the packed key's carry boundaries, always mixed into a 16-bit list.
 _EDGE_IDS = np.array([0, 1, 255, 256, 32767, 32768, 65279, 65280, 65534, 65535])
 

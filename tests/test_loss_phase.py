@@ -19,7 +19,8 @@ import numpy as np
 import pytest
 
 import plastax as px
-from plastax.phases import StepInputs, _build_loss_phase
+from plastax.phases import StepInputs
+from plastax.phases._phases import _build_loss_phase
 from plastax.views import UnitWrite
 
 LossGrad = px.UnitField[np.float32]("loss_grad")

@@ -23,9 +23,9 @@ from plastax.builder import NetworkBuilder
 from plastax.distributed import distribute_state, scheme_a_mesh
 from plastax.driver import Driver, RunResult
 from plastax.network import Network
-from plastax.phases import (
+from plastax.phases import StepInputs
+from plastax.phases._candidates import (
     ShortlistCoverage,
-    StepInputs,
     recommended_shortlist,
     shortlist_coverage,
 )

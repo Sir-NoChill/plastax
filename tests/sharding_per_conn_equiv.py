@@ -43,7 +43,7 @@ import numpy as np
 from jax.sharding import PartitionSpec
 
 import plastax as px
-from plastax import phases
+from plastax.phases._candidates import candidates_propose_per_conn
 from sharding_equiv import assert_conns_sharded
 
 SHARD_COUNTS = (2, 4)
@@ -247,7 +247,7 @@ def _candidates(
         axis: str | None,
         shards: int,
     ) -> tuple[jax.Array, ...]:
-        src, dst, score, valid = phases.candidates_propose_per_conn(
+        src, dst, score, valid = candidates_propose_per_conn(
             rule.propose,
             px.UnitView(units),
             conns,

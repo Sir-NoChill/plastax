@@ -24,14 +24,13 @@ import plastax as px
 import plastax.layers as pxl
 from plastax import dense
 from plastax.layers import Conv, Dense
-from plastax.phases import (
-    build_batched_phases,
-    build_csr_backward,
-    build_csr_forward,
+from plastax.phases import build_batched_phases
+from plastax.phases._dense import (
     build_dense_backward,
     build_dense_forward,
     build_dense_passes,
 )
+from plastax.phases._walk import build_csr_backward, build_csr_forward
 from plastax.state import UnitRun, UnitRuns
 
 from . import test_cnn as cnn

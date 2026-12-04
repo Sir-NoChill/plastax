@@ -27,8 +27,22 @@ import numpy as np
 import pytest
 
 import plastax as px
-from plastax import phases
 from plastax._types import DEAD, FROM_ID, LEVEL, TO_ID
+from plastax.phases._add_conn import build_add_conn_phase
+from plastax.phases._candidates import (
+    apply_validity,
+    candidates_grid,
+    candidates_per_level,
+    candidates_propose,
+    candidates_propose_per_conn,
+    candidates_propose_per_unit,
+    candidates_shortlist,
+    dedupe_live,
+    dedupe_step,
+    importance_scores,
+)
+from plastax.phases._claim import GrowthClaim, pipeline_claim, xla_claim
+from plastax.phases._select import select
 from plastax.state import live_unit_mask
 from plastax.views import UnitView
 
@@ -289,33 +303,29 @@ def _reference_phase(net: type[px.Network[Any]], static: px.NetworkStatic) -> An
         live = live_unit_mask(units)
 
         def importance() -> jax.Array:
-            imp = phases.importance_scores(ac.importance, u_view, g, num_units)
+            imp = importance_scores(ac.importance, u_view, g, num_units)
             return imp if live is None else jnp.where(live, imp, -jnp.inf)
 
         kw = dict(seed=static.seed, step=state.step)
         if use_propose:
             if ac.proposer == "per_unit":
-                src_all, dst_all, p_score, in_range = (
-                    phases.candidates_propose_per_unit(
-                        ac.propose, u_view, g, n_p, num_units, **kw
-                    )
+                src_all, dst_all, p_score, in_range = candidates_propose_per_unit(
+                    ac.propose, u_view, g, n_p, num_units, **kw
                 )
                 if live is not None:
                     in_range = in_range & jnp.repeat(live, n_p)
             elif ac.proposer == "per_connection":
-                src_all, dst_all, p_score, in_range = (
-                    phases.candidates_propose_per_conn(
-                        ac.propose, u_view, state.conns, g, n_p, num_units, **kw
-                    )
+                src_all, dst_all, p_score, in_range = candidates_propose_per_conn(
+                    ac.propose, u_view, state.conns, g, n_p, num_units, **kw
                 )
             else:
-                src_all, dst_all, p_score, in_range = phases.candidates_propose(
+                src_all, dst_all, p_score, in_range = candidates_propose(
                     ac.propose, u_view, g, n_p, num_units, **kw
                 )
         elif use_shortlist and not use_per_level:
-            src_all, dst_all = phases.candidates_shortlist(importance(), pool_side)
+            src_all, dst_all = candidates_shortlist(importance(), pool_side)
         else:
-            src_all, dst_all = phases.candidates_grid(num_units)
+            src_all, dst_all = candidates_grid(num_units)
 
         def init_one(s: jax.Array, d: jax.Array) -> dict[str, jax.Array]:
             return dict(ac.init(u_view, px.UnitIdx(s), px.UnitIdx(d), g).fields)
@@ -327,7 +337,7 @@ def _reference_phase(net: type[px.Network[Any]], static: px.NetworkStatic) -> An
             scores: jax.Array,
             top: jax.Array,
             member: jax.Array,
-        ) -> tuple[phases.GrowthClaim, jax.Array]:
+        ) -> tuple[GrowthClaim, jax.Array]:
             growable = member & valid[top] & jnp.isfinite(scores[top])
             if ac.selection == "threshold":
                 growable = growable & (scores[top] >= ac.threshold(g))
@@ -342,7 +352,7 @@ def _reference_phase(net: type[px.Network[Any]], static: px.NetworkStatic) -> An
                     values[spec.name] = init[spec.name].astype(spec.dtype)
                 elif spec.name != DEAD.name:
                     values[spec.name] = jnp.full(top.shape, spec.default, spec.dtype)
-            claim = phases.GrowthClaim(
+            claim = GrowthClaim(
                 growable=growable,
                 violating=~(level[dst[top]] > level[src[top]]),
                 values=values,
@@ -354,12 +364,12 @@ def _reference_phase(net: type[px.Network[Any]], static: px.NetworkStatic) -> An
         lists = []
         for b in range(num_buckets):
             if use_per_level:
-                src, dst = phases.candidates_per_level(
+                src, dst = candidates_per_level(
                     importance(), level, b, pool_side, ac.max_level_gap, ac.direction
                 )
             else:
                 src, dst = src_all, dst_all
-            valid = phases.apply_validity(
+            valid = apply_validity(
                 src,
                 dst,
                 level,
@@ -374,9 +384,7 @@ def _reference_phase(net: type[px.Network[Any]], static: px.NetworkStatic) -> An
             if live is not None:
                 valid = valid & live[src] & live[dst]
             if ac.dedupe_live:
-                valid = valid & phases.dedupe_live(
-                    state.conns[b], src, dst, num_units, None
-                )
+                valid = valid & dedupe_live(state.conns[b], src, dst, num_units, None)
             if use_propose:
                 scores = jnp.where(valid, p_score, -jnp.inf)
             else:
@@ -385,7 +393,7 @@ def _reference_phase(net: type[px.Network[Any]], static: px.NetworkStatic) -> An
                 )(src, dst)
                 scores = jnp.where(valid, raw.astype(jnp.float32), -jnp.inf)
             if ac.dedupe_step:
-                scores = phases.dedupe_step(scores, src, dst)
+                scores = dedupe_step(scores, src, dst)
             lists.append((src, dst, valid, scores))
 
         claims, claim_levels = [], []
@@ -399,9 +407,7 @@ def _reference_phase(net: type[px.Network[Any]], static: px.NetworkStatic) -> An
             owner = jnp.asarray(
                 np.repeat(np.arange(num_buckets), [x[0].shape[0] for x in lists])
             )
-            top = phases.select(
-                scores, src, dst, min(ac.max_new_per_level, src.shape[0])
-            )
+            top = select(scores, src, dst, min(ac.max_new_per_level, src.shape[0]))
             for b in range(num_buckets):
                 claim, lvl = claim_of(src, dst, valid, scores, top, owner[top] == b)
                 claims.append(claim)
@@ -413,10 +419,10 @@ def _reference_phase(net: type[px.Network[Any]], static: px.NetworkStatic) -> An
             parts = []
             for lvl in range(num_units):
                 mine = level[src] == lvl
-                top = phases.select(jnp.where(mine, scores, -jnp.inf), src, dst, k)
+                top = select(jnp.where(mine, scores, -jnp.inf), src, dst, k)
                 parts.append(claim_of(src, dst, valid, scores, top, mine[top]))
             claims.append(
-                phases.GrowthClaim(
+                GrowthClaim(
                     growable=jnp.concatenate([c.growable for c, _ in parts]),
                     violating=jnp.concatenate([c.violating for c, _ in parts]),
                     values={
@@ -428,7 +434,7 @@ def _reference_phase(net: type[px.Network[Any]], static: px.NetworkStatic) -> An
             claim_levels.append(jnp.concatenate([lv for _, lv in parts]))
         else:
             for src, dst, valid, scores in lists:
-                top = phases.select(scores, src, dst, k)
+                top = select(scores, src, dst, k)
                 claim, lvl = claim_of(
                     src, dst, valid, scores, top, jnp.ones(top.shape, jnp.bool_)
                 )
@@ -453,11 +459,11 @@ def _reference_phase(net: type[px.Network[Any]], static: px.NetworkStatic) -> An
             state.conns, claims, claim_levels, strict=True
         ):
             if is_pipeline:
-                new_bucket, over_b, resort_b, tail_start = phases.pipeline_claim(
+                new_bucket, over_b, resort_b, tail_start = pipeline_claim(
                     bucket, claim, claim_level, level, state.tail_start
                 )
             else:
-                new_bucket, over_b, resort_b = phases.xla_claim(bucket, claim)
+                new_bucket, over_b, resort_b = xla_claim(bucket, claim)
             new_conns.append(new_bucket)
             overflow = overflow | over_b.any()
             resort = resort | resort_b.any()
@@ -498,7 +504,7 @@ def _run(kind: str, selection: str, seed: int) -> dict[str, int]:
     """Run both phases for `_STEPS` steps; return coverage counts."""
     cfg = _config(kind, selection, seed)
     net, static, state = _build(kind, selection, cfg)
-    new = jax.jit(phases.build_add_conn_phase(net, static, growth="xla"))
+    new = jax.jit(build_add_conn_phase(net, static, growth="xla"))
     ref = jax.jit(_reference_phase(net, static))
     inputs = px.StepInputs(
         inputs=jnp.zeros((len(static.input_ids),), jnp.float32), targets=None

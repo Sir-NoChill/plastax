@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 import plastax as px
-from plastax import phases
+from plastax.phases._add_conn import build_add_conn_phase
 
 _DUMMY_INPUTS = px.StepInputs(inputs=jnp.zeros((0,), dtype=jnp.float32), targets=None)
 _NEW_WEIGHT = 7.0
@@ -106,7 +106,7 @@ def _grow(
         output_ids=[8, 9, 10, 11],
         globals_=None,
     )
-    new_state, _ = phases.build_add_conn_phase(net, static)(state, _DUMMY_INPUTS)
+    new_state, _ = build_add_conn_phase(net, static)(state, _DUMMY_INPUTS)
     out = []
     for bucket in new_state.conns:
         dead = np.asarray(bucket[px.DEAD.name])
@@ -260,7 +260,7 @@ def test_building_a_proposal_phase_allocates_no_candidate_grid() -> None:
         globals_=None,
     )
     before = sum(a.nbytes for a in jax.live_arrays())
-    phase = phases.build_add_conn_phase(net, static)
+    phase = build_add_conn_phase(net, static)
     held = sum(a.nbytes for a in jax.live_arrays()) - before
     assert held < 1 << 20, held  # a grid would be 2 * 3000**2 * 4 = 72 MB
     del phase
@@ -284,9 +284,7 @@ def test_pipeline_proposals_land_in_the_single_bucket() -> None:
         output_ids=[8, 9, 10, 11],
         globals_=None,
     )
-    new_state, _ = phases.build_add_conn_phase(_PipelineNet, static)(
-        state, _DUMMY_INPUTS
-    )
+    new_state, _ = build_add_conn_phase(_PipelineNet, static)(state, _DUMMY_INPUTS)
     (bucket,) = new_state.conns
     dead = np.asarray(bucket[px.DEAD.name])
     pairs = {
@@ -328,7 +326,7 @@ def test_new_edges_fill_interleaved_holes_and_leave_live_edges_intact() -> None:
         globals_=None,
         needs_resort=state.needs_resort,
     )
-    new_state, _ = phases.build_add_conn_phase(net, static)(state, _DUMMY_INPUTS)
+    new_state, _ = build_add_conn_phase(net, static)(state, _DUMMY_INPUTS)
     after = {k: np.asarray(v) for k, v in new_state.conns[0].items()}
 
     for slot in (0, 2):  # surviving live edges are untouched
@@ -375,7 +373,7 @@ def test_a_small_claim_in_a_large_bucket_uses_the_two_level_search() -> None:
         globals_=None,
         needs_resort=state.needs_resort,
     )
-    new_state, _ = phases.build_add_conn_phase(net, static)(state, _DUMMY_INPUTS)
+    new_state, _ = build_add_conn_phase(net, static)(state, _DUMMY_INPUTS)
     after = {k: np.asarray(v) for k, v in new_state.conns[0].items()}
     filled = holes[:2]
     assert [

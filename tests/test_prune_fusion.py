@@ -191,14 +191,23 @@ class _Backward(px.policies.BackwardConnPolicy, px.policies.BackwardUnitPolicy):
 
 
 class _Sgd(px.policies.UpdateConnPolicy):
-    def incoming(self, u: Any, dst: Any, src: Any, c: Any, cid: Any, g: G) -> Any:
-        del g
-        w = c[px.WEIGHT, cid] - 0.01 * u[TRACE, dst] * u[px.ACTIVATION, src]
-        return px.ConnWrite.of((px.WEIGHT, w))
+    def contribution(
+        self,
+        u: px.UnitView,
+        dst: px.UnitIdx,
+        src: px.UnitIdx,
+        c: px.ConnView,
+        cid: px.ConnIdx,
+        g: G,
+    ) -> jax.Array:
+        del c, cid, g
+        return 0.01 * u[TRACE, dst] * u[px.ACTIVATION, src]
 
-    def outgoing(self, u: Any, src: Any, dst: Any, c: Any, cid: Any, g: G) -> Any:
-        del u, src, dst, g
-        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid]))
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: G, total: jax.Array
+    ) -> px.ConnWrite:
+        del g
+        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid] - total))
 
 
 def _net(

@@ -101,10 +101,9 @@ _COMPOSE_THRESHOLD = 2.0
 
 
 class _DecayIncoming(px.policies.UpdateConnPolicy):
-    """incoming shrinks weight by a fixed decay; outgoing is a no-op so the
-    step applies exactly one decay, not two."""
+    """Each step shrinks every weight by a fixed decay, exactly once."""
 
-    def incoming(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -112,21 +111,15 @@ class _DecayIncoming(px.policies.UpdateConnPolicy):
         c: px.ConnView,
         cid: px.ConnIdx,
         g: None,
-    ) -> px.ConnWrite:
-        del u, dst, src, g
-        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid] - jnp.float32(_DECAY)))
+    ) -> jax.Array:
+        del u, dst, src, c, cid, g
+        return jnp.float32(_DECAY)
 
-    def outgoing(
-        self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: None,
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: None, total: jax.Array
     ) -> px.ConnWrite:
-        del u, src, dst, c, cid, g
-        return px.ConnWrite.of()
+        del g
+        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid] - total))
 
 
 class _ComposeThresholdPrune(px.policies.PruneConnPolicy):

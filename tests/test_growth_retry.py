@@ -54,7 +54,7 @@ class _SumForward(px.policies.ForwardConnPolicy, px.policies.ForwardUnitPolicy):
 class _BumpWeights(px.policies.UpdateConnPolicy):
     """The learning update: every live connection's weight += 1 per step."""
 
-    def incoming(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -62,19 +62,15 @@ class _BumpWeights(px.policies.UpdateConnPolicy):
         c: px.ConnView,
         cid: px.ConnIdx,
         g: jax.Array,
-    ) -> px.ConnWrite:
-        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid] + jnp.float32(1.0)))
+    ) -> jax.Array:
+        del u, dst, src, c, cid, g
+        return jnp.float32(1.0)
 
-    def outgoing(
-        self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: jax.Array,
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: jax.Array, total: jax.Array
     ) -> px.ConnWrite:
-        return px.ConnWrite.of()
+        del g
+        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid] + total))
 
 
 class _DeeperGrowth(px.policies.ScoreAddConnPolicy[jax.Array]):

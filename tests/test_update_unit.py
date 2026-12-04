@@ -110,7 +110,7 @@ class Trace(px.policies.UpdateUnitPolicy[None]):
 class TraceRule(px.policies.UpdateConnPolicy):
     """w -= lr * trace[dst] * activation[src]."""
 
-    def incoming(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -118,22 +118,15 @@ class TraceRule(px.policies.UpdateConnPolicy):
         c: px.ConnView,
         cid: px.ConnIdx,
         g: None,
+    ) -> jax.Array:
+        del c, cid, g
+        return jnp.float32(_LR) * u[TRACE, dst] * u[px.ACTIVATION, src]
+
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: None, total: jax.Array
     ) -> px.ConnWrite:
         del g
-        step = jnp.float32(_LR) * u[TRACE, dst] * u[px.ACTIVATION, src]
-        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid] - step))
-
-    def outgoing(
-        self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: None,
-    ) -> px.ConnWrite:
-        del u, src, dst, c, cid, g
-        return px.ConnWrite.of()
+        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid] - total))
 
 
 def _net(

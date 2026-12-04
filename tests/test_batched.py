@@ -1,11 +1,9 @@
 """make_step(batch_size=B): the batched step (fast checks).
 
 The optax oracle for batched optimizers lives in test_optim.py (slow). Here: a
-batch of one is the streaming step; a rule without the exact per_sample /
-incoming_batched pair falls back to the mean of its per-sample writes, which
-for a linear rule equals the exact path; PIPELINE nets and non-positive batch
-sizes are rejected; and structural phases (prune, proposal growth) run under a
-batch.
+batch of one is the streaming step; a rule written by hand is batched as a
+shipped one is; PIPELINE nets and non-positive batch sizes are rejected; and
+structural phases (prune, proposal growth) run under a batch.
 """
 
 from __future__ import annotations
@@ -41,10 +39,10 @@ _LR = 0.2
 
 
 @dataclasses.dataclass(frozen=True)
-class _PlainSGD:
-    """SGD with no per_sample / incoming_batched: the mean-of-writes path."""
+class _PlainSGD(px.policies.UpdateConnPolicy):
+    """SGD written by hand, as a user would write a rule."""
 
-    def incoming(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -52,22 +50,15 @@ class _PlainSGD:
         c: px.ConnView,
         cid: px.ConnIdx,
         g: None,
+    ) -> jax.Array:
+        del c, cid, g
+        return u[mlp_xor.GradPreAct, dst] * u[px.ACTIVATION, src]
+
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: None, total: jax.Array
     ) -> px.ConnWrite:
         del g
-        grad = u[mlp_xor.GradPreAct, dst] * u[px.ACTIVATION, src]
-        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid] - _LR * grad))
-
-    def outgoing(
-        self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: None,
-    ) -> px.ConnWrite:
-        del u, src, dst, c, cid, g
-        return px.ConnWrite.of()
+        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid] - _LR * total))
 
 
 def _mlp(
@@ -138,7 +129,7 @@ def test_a_batch_of_one_is_the_streaming_step(make: object) -> None:
     )
 
 
-def test_mean_of_writes_equals_the_exact_path_for_a_linear_rule() -> None:
+def test_a_rule_written_by_hand_is_batched_as_the_shipped_sgd() -> None:
     net_plain, static, state = _mlp(_PlainSGD())
     net_exact, static_e, state_e = _mlp(
         px.optim.sgd(_LR, mlp_xor.GradPreAct).update().conn
@@ -297,7 +288,7 @@ def test_linear_forward_is_exact_on_a_churned_arena(layout: str) -> None:
     )
 
 
-def test_mean_of_writes_leaves_unwritten_columns_and_dead_slots_bit_identical() -> None:
+def test_a_batched_step_leaves_unwritten_columns_and_dead_slots_bit_identical() -> None:
     # Regression: averaging absolute values over B = 3 drifted every float
     # column by an ulp per step, including ones the rule never writes.
     aux = px.ConnField[np.float32]("test/aux", default=0.1)

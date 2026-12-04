@@ -104,7 +104,7 @@ class HalfSquaredLoss(px.policies.LossPolicy):
 class DeltaRule(px.policies.UpdateConnPolicy):
     """w -= 1/16 * grad[dst] * activation[src]."""
 
-    def incoming(
+    def contribution(
         self,
         u: px.UnitView,
         dst: px.UnitIdx,
@@ -112,22 +112,15 @@ class DeltaRule(px.policies.UpdateConnPolicy):
         c: px.ConnView,
         cid: px.ConnIdx,
         g: None,
+    ) -> jax.Array:
+        del c, cid, g
+        return u[GRAD, dst] * u[px.ACTIVATION, src] * jnp.float32(1.0 / 16.0)
+
+    def step(
+        self, c: px.ConnView, cid: px.ConnIdx, g: None, total: jax.Array
     ) -> px.ConnWrite:
         del g
-        step = u[GRAD, dst] * u[px.ACTIVATION, src] * jnp.float32(1.0 / 16.0)
-        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid] - step))
-
-    def outgoing(
-        self,
-        u: px.UnitView,
-        src: px.UnitIdx,
-        dst: px.UnitIdx,
-        c: px.ConnView,
-        cid: px.ConnIdx,
-        g: None,
-    ) -> px.ConnWrite:
-        del u, src, dst, c, cid, g
-        return px.ConnWrite.of()
+        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid] - total))
 
 
 class SmallWeightPrune(px.policies.PruneConnPolicy):

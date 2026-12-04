@@ -372,7 +372,7 @@ named monoid.
 Only when the algorithm needs a phase that is not one of the ten. In order:
 1. `policies/`: add a `@runtime_checkable` Protocol; `network.py`: add an optional
    `Network` class attribute and extend `_validate_traits`.
-2. `phases/_phases.py`: add `_build_<name>_phase`, and wire it into the
+2. `phases/_phases.py`: add `build_<name>_phase`, and wire it into the
    ordered list of `build_phases` (`phases/__init__.py`) — **decide its
    position** relative to the existing ten and justify it (it changes what
    later phases can read).

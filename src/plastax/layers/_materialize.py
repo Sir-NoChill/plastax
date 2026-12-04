@@ -20,6 +20,7 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import PRNGKeyArray
 
+from plastax import dense as px_dense
 from plastax import init as px_init
 from plastax import monoid, topo
 from plastax._types import (
@@ -28,6 +29,7 @@ from plastax._types import (
     FROM_ID,
     LEVEL,
     NOT_SHARED,
+    PRUNED,
     TO_ID,
     WEIGHT,
     WEIGHT_INDEX,
@@ -919,6 +921,20 @@ def materialize[GS](
             static,
             dense=tuple(_dense_block(block, levels, net) for block in unstored),
         )
+        if (
+            not stored
+            and static.sharding is None
+            and static.propagation is Propagation.TOPOLOGICAL
+            and PRUNED.name not in state.units
+        ):
+            # No connection rows, and units that stay as they are: a pass may
+            # hold a unit column by its runs (`plastax.dense.find_unit_runs`).
+            static = dataclasses.replace(
+                static,
+                unit_runs=px_dense.find_unit_runs(
+                    static.dense, levels, static.input_ids
+                ),
+            )
         updates = [
             policies.update
             for block, policies in zip(

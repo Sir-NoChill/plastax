@@ -111,6 +111,48 @@ class UnitRun:
 
 
 @dataclasses.dataclass(frozen=True)
+class UnitRuns:
+    """The unit ids of a network with no connection rows, as consecutive runs.
+
+    Every unit is in exactly one run. Every end of every dense block is one
+    whole run, the units of a run are on one level, and a run is either all
+    inputs or holds none: so a pass may hold a unit column as one array for
+    each run, read a block's end as a run's array and write a level's units
+    run by run (`plastax.dense.split`, `plastax.phases.build_dense_forward`).
+
+    Attributes:
+        bounds: The ids the runs start and stop at, ascending, from 0 to the
+            number of units: run `k` is the ids `bounds[k]` up to, and not
+            including, `bounds[k + 1]`.
+        levels: The level of each run's units.
+    """
+
+    bounds: tuple[int, ...]
+    levels: tuple[int, ...]
+
+    def of(self, end: UnitRun) -> int:
+        """Say which run an end of a block is.
+
+        Args:
+            end: The end.
+
+        Returns:
+            The run's place in `bounds`.
+
+        Raises:
+            ValueError: The end is not one whole run.
+        """
+        stop = end.start + int(np.prod(end.shape, dtype=np.int64))
+        for k in range(len(self.levels)):
+            if (self.bounds[k], self.bounds[k + 1]) == (end.start, stop):
+                return k
+        raise ValueError(
+            f"The units {end.start} to {stop - 1} are not one of the runs "
+            f"{self.bounds}."
+        )
+
+
+@dataclasses.dataclass(frozen=True)
 class Convolution:
     """How a block of connections is one convolution of its sources.
 
@@ -245,6 +287,11 @@ class NetworkStatic:
         dense: the blocks of connections that are run as tensor operations and
             have no rows, in the order of the build record. Each has an entry
             in `NetworkState.dense`. Empty for a network with none.
+        unit_runs: the unit ids as consecutive runs, for a network whose every
+            block is in `dense` with each end one whole run (`UnitRuns`). None
+            for any other network: one with a block on connection rows, or
+            with a block whose end is not consecutive ids or is only part of
+            another block's end.
     """
 
     num_units: int = dataclasses.field(metadata=dict(static=True))
@@ -280,6 +327,9 @@ class NetworkStatic:
     num_shared: int = dataclasses.field(default=0, metadata=dict(static=True))
     dense: tuple[DenseBlock, ...] = dataclasses.field(
         default=(), metadata=dict(static=True)
+    )
+    unit_runs: UnitRuns | None = dataclasses.field(
+        default=None, metadata=dict(static=True)
     )
 
 

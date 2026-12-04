@@ -18,6 +18,7 @@ import jax.numpy as jnp
 from jax.sharding import PartitionSpec
 from jaxtyping import Array, Bool, Float
 
+from plastax import dense
 from plastax._types import ACTIVATION, Propagation
 from plastax.distributed import refuse_sharded_layers, scheme_a_mesh
 from plastax.network import Network
@@ -498,27 +499,31 @@ def _batched_step(
             name: jnp.broadcast_to(col, (batch_size, *col.shape))
             for name, col in state.units.items()
         }
-        units_b[ACTIVATION.name] = (
-            units_b[ACTIVATION.name].at[:, input_ids].set(inputs.inputs)
+        units_b[ACTIVATION.name] = dense.set_at(
+            units_b[ACTIVATION.name], static.input_ids, inputs.inputs
         )
         losses = jnp.zeros((batch_size,), jnp.float32)
         # The passes read connections and write only units. Some read a weight
         # column whole (the linear layouts), so in a network that shares
         # weights they are given buckets with each shared weight read through.
         read = dataclasses.replace(state, conns=resolved_conns(state))
-        if phases.csr_forward is not None:
-            units_b = phases.csr_forward(read, units_b)
+        if phases.dense_passes is not None:
+            units_b, c = phases.dense_passes(read, units_b, inputs)
+            losses = losses + c
         else:
-            units_b, c = per_sample(phases.forward, read, units_b, inputs)
-            losses = losses + c
-        if phases.loss is not None:
-            units_b, c = per_sample(phases.loss, read, units_b, inputs)
-            losses = losses + c
-        if phases.csr_backward is not None:
-            units_b = phases.csr_backward(read, units_b)
-        elif phases.backward is not None:
-            units_b, c = per_sample(phases.backward, read, units_b, inputs)
-            losses = losses + c
+            if phases.csr_forward is not None:
+                units_b = phases.csr_forward(read, units_b)
+            else:
+                units_b, c = per_sample(phases.forward, read, units_b, inputs)
+                losses = losses + c
+            if phases.loss is not None:
+                units_b, c = per_sample(phases.loss, read, units_b, inputs)
+                losses = losses + c
+            if phases.csr_backward is not None:
+                units_b = phases.csr_backward(read, units_b)
+            elif phases.backward is not None:
+                units_b, c = per_sample(phases.backward, read, units_b, inputs)
+                losses = losses + c
         if phases.update_unit is not None:
             units_b, _ = per_sample(phases.update_unit, read, units_b, inputs)
         if phases.update_conn is not None:

@@ -59,9 +59,17 @@ A Python number takes the field's dtype, where it converts without changing kind
 
 @dataclasses.dataclass(frozen=True)
 class UnitView:
-    """A typed read view over the unit SOA columns."""
+    """A typed read view over the unit SOA columns.
+
+    A view may also be given one unit's own row (`_own`), as a `ConnView` may:
+    the index it is called with, and that unit's value of some fields. A read
+    of one of those fields at that very index returns the value, and any other
+    read goes to the columns. The index may be several units (the ids `gather`
+    is called with), with a value for each.
+    """
 
     _cols: Columns
+    _own: tuple[Any, Columns] | None = None
 
     def __getitem__(self, key: tuple[UnitField[DT], UnitIdx]) -> Shaped[Array, ""]:
         """Return the scalar value for a field at a unit index.
@@ -74,6 +82,8 @@ class UnitView:
         """
         spec, idx = key
         _require(UnitField, spec, "A unit view")
+        if self._own is not None and idx is self._own[0] and spec.name in self._own[1]:
+            return self._own[1][spec.name]
         return self._cols[spec.name][idx]
 
     def gather(
@@ -92,6 +102,8 @@ class UnitView:
             The field's values at `ids`.
         """
         _require(UnitField, spec, "A unit view")
+        if self._own is not None and ids is self._own[0] and spec.name in self._own[1]:
+            return self._own[1][spec.name]
         return self._cols[spec.name][ids]
 
 
@@ -104,10 +116,21 @@ class ConnView:
     shared weight reads the weight's value, the same through every use, and a
     connection with a weight of its own reads its own. The choice is made for
     each connection, so any connection of the bucket may be read.
+
+    A view may also be given one connection's own row (`_own`): the index it
+    is called with, and that connection's value of some fields. A read of one
+    of those fields at that very index returns the value, with no indexing of
+    the column. The result is the same as the indexed read, and what is
+    compiled differs: a map over connections that hands each its own values
+    reads the column elementwise, where `column[k]` under `jax.vmap` is a
+    gather, and XLA does not write a donated column in place through a gather
+    (it adds a copy of the column). The index is matched by identity, so any
+    other index, one computed from it included, is read from the column.
     """
 
     _cols: Columns
     _shared: Columns | None = None
+    _own: tuple[ConnIdx, Columns] | None = None
 
     def __getitem__(self, key: tuple[ConnField[DT], ConnIdx]) -> Shaped[Array, ""]:
         """Return the scalar value for a field at a connection index.
@@ -120,6 +143,8 @@ class ConnView:
         """
         spec, idx = key
         _require(ConnField, spec, "A connection view")
+        if self._own is not None and idx is self._own[0] and spec.name in self._own[1]:
+            return self._own[1][spec.name]
         own = self._cols[spec.name][idx]
         if self._shared is None or spec.name not in self._shared:
             return own

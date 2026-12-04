@@ -25,7 +25,7 @@ import numpy as np
 from jaxtyping import Array
 
 from plastax._types import DEAD, FROM_ID, TO_ID, ConnIdx
-from plastax.state import Columns, DenseBlock, UnitRun
+from plastax.state import Columns, DenseBlock, UnitRun, UnitRuns
 from plastax.views import ConnView
 
 
@@ -277,6 +277,144 @@ def read(
     return column[jnp.asarray(ids_of(end))].reshape(shape)
 
 
+type Parts = tuple[Array, ...]
+"""A unit column as one array for each run of `UnitRuns`, in the order of the ids.
+
+Each array has the run's units along its last axis, under whatever leading
+axes the column has (a batch).
+"""
+
+
+def find_unit_runs(
+    blocks: tuple[DenseBlock, ...],
+    levels: np.ndarray,
+    input_ids: tuple[int, ...],
+) -> UnitRuns | None:
+    """Find the runs of units of a network whose blocks are all dense.
+
+    The units are cut wherever a block's end starts or stops, wherever the
+    level changes, and wherever inputs meet other units.
+
+    Args:
+        blocks: Every block of the network (`NetworkStatic.dense`).
+        levels: The level of every unit.
+        input_ids: The network's input units.
+
+    Returns:
+        The runs, or None when some end of a block is not consecutive ids, or
+        is cut by another block's end, by a change of level or by the inputs:
+        such an end is not one array of a column held by its runs.
+    """
+    num_units = int(levels.shape[0])
+    is_input = np.zeros((num_units,), np.bool_)
+    is_input[np.asarray(input_ids, np.int64)] = True
+    cuts = {0, num_units}
+    changes = (levels[1:] != levels[:-1]) | (is_input[1:] != is_input[:-1])
+    cuts.update(int(i) + 1 for i in np.flatnonzero(changes))
+    ends: list[tuple[int, int]] = []
+    for block in blocks:
+        for end in (block.src, block.dst):
+            if not isinstance(end, UnitRun):
+                return None
+            stop = end.start + int(np.prod(end.shape, dtype=np.int64))
+            ends.append((end.start, stop))
+            cuts.update((end.start, stop))
+    bounds = tuple(sorted(cuts))
+    whole = set(zip(bounds[:-1], bounds[1:], strict=True))
+    if any(end not in whole for end in ends):
+        return None
+    return UnitRuns(bounds, tuple(int(levels[start]) for start in bounds[:-1]))
+
+
+def split(column: Array, runs: UnitRuns) -> Parts:
+    """Cut a unit column into its runs.
+
+    Args:
+        column: The column, with units along its last axis.
+        runs: The runs.
+
+    Returns:
+        One array for each run: slices of the column.
+    """
+    return tuple(
+        column[..., start:stop]
+        for start, stop in zip(runs.bounds[:-1], runs.bounds[1:], strict=True)
+    )
+
+
+def join(parts: Parts) -> Array:
+    """Put a column held by its runs back together.
+
+    Args:
+        parts: One array for each run.
+
+    Returns:
+        The column, with units along its last axis: one concatenation.
+    """
+    return jnp.concatenate(parts, axis=-1)
+
+
+def read_part(
+    parts: Parts, runs: UnitRuns, end: UnitRun, shape: tuple[int, ...]
+) -> Array:
+    """Read a unit field at one end of a block, from a column held by its runs.
+
+    What `read` gives from the whole column, with no slice: the end is one
+    run, so its values are that run's array.
+
+    Args:
+        parts: The field, one array for each run, with no leading axes.
+        runs: The runs.
+        end: The end, which is one whole run.
+        shape: The end's shape.
+
+    Returns:
+        The field's values at the end's units, in `shape`.
+    """
+    return parts[runs.of(end)].reshape(shape)
+
+
+def add_part(accs: Parts, runs: UnitRuns, end: UnitRun, values: Array) -> Parts:
+    """Add a block's product into an accumulator held by its runs.
+
+    What `add_into` gives on the whole accumulator, with no write into it:
+    the destinations are one run, so the sum is that run's array plus the
+    values, and every other run is passed on as it is.
+
+    Args:
+        accs: The accumulator, one array for each run, with no leading axes.
+        runs: The runs.
+        end: The destinations, which are one whole run.
+        values: A value for each destination, in the end's shape.
+
+    Returns:
+        The accumulator with the values added.
+    """
+    k = runs.of(end)
+    added = accs[k] + values.reshape(-1).astype(accs[k].dtype)
+    return (*accs[:k], added, *accs[k + 1 :])
+
+
+def max_part(accs: Parts, runs: UnitRuns, end: UnitRun, values: Array) -> Parts:
+    """Combine a pooling's maxima into a `max` accumulator held by its runs.
+
+    As `add_part`, with `max` in place of the addition: what `max_into` gives
+    on the whole accumulator.
+
+    Args:
+        accs: The accumulator, one array for each run, with no leading axes.
+        runs: The runs.
+        end: The destinations, which are one whole run.
+        values: A value for each destination, in the end's shape.
+
+    Returns:
+        The accumulator with the maxima combined.
+    """
+    k = runs.of(end)
+    largest = jnp.maximum(accs[k], values.reshape(-1).astype(accs[k].dtype))
+    return (*accs[:k], largest, *accs[k + 1 :])
+
+
 def adds_runs_by_slice() -> bool:
     """Whether a product is added at a run of units by a slice write.
 
@@ -329,6 +467,37 @@ def add_into(acc: Array, end: UnitRun | tuple[int, ...], values: Array) -> Array
     # Static, so checked on the host: a handle may name a unit twice.
     unique = isinstance(end, UnitRun) or np.unique(ids).size == ids.size
     return acc.at[jnp.asarray(ids)].add(flat, unique_indices=unique)
+
+
+def set_at(column: Array, ids: tuple[int, ...], values: Array) -> Array:
+    """Write a value at each of some units, along a column's last axis.
+
+    When the ids are consecutive (`start, start + 1, ...`) and
+    `adds_runs_by_slice` says so, the write is one slice write, and otherwise
+    one scatter. The two are the same operation for the reasons `add_into`
+    gives: value `k` lands at unit `ids[k]` either way, and no unit is named
+    twice. On a GPU the scatter into a `(batch, num_units)` column is compiled
+    as a broadcast, two transposes and a scatter, each a kernel of its own,
+    where the slice write joins the kernel that reads it: placing the inputs
+    of a dense MNIST network this way removes 5 to 7 of its step's 29 to 41
+    kernels and 3 to 17% of its time (plan
+    `20261202T200706Z-claims-worklist-checks-blockers.md`, workspace root).
+
+    Args:
+        column: The column, with units along its last axis and any leading
+            axes (a batch).
+        ids: The units, static.
+        values: A value for each id, along the last axis, under the same
+            leading axes.
+
+    Returns:
+        The column with the values written.
+    """
+    values = values.astype(column.dtype)
+    run = len(ids) > 0 and tuple(ids) == tuple(range(ids[0], ids[0] + len(ids)))
+    if run and adds_runs_by_slice():
+        return column.at[..., ids[0] : ids[0] + len(ids)].set(values)
+    return column.at[..., jnp.asarray(ids, dtype=jnp.int32)].set(values)
 
 
 def max_into(acc: Array, end: UnitRun | tuple[int, ...], values: Array) -> Array:
@@ -505,17 +674,25 @@ def step(
     Returns:
         The block's arrays, with what `step` wrote. `step` reads the arrays as
         they were given: no weight sees another's write.
+
+    Each weight is handed its own values of the block's arrays (`ConnView`,
+    `_own`), so a policy that reads only its own weight's fields, as every
+    optimizer does, is compiled as an elementwise map and its write is made in
+    place. Without that the step copies every array it writes.
     """
     size = int(np.prod(block.weight_shape, dtype=np.int64))
-    view = ConnView(conn_columns(block, arrays))
+    columns = conn_columns(block, arrays)
+    stored = {name: columns[name] for name in arrays}
 
-    def one(k: Array, of_weight: Any) -> dict[str, Array]:
-        return dict(policy.step(view, ConnIdx(k), g, of_weight).fields)
+    def one(k: Array, own: Columns, of_weight: Any) -> dict[str, Array]:
+        cid = ConnIdx(k)
+        view = ConnView(columns, _own=(cid, own))
+        return dict(policy.step(view, cid, g, of_weight).fields)
 
     flat = jax.tree.map(
         lambda leaf: leaf.reshape((size, *leaf.shape[len(block.weight_shape) :])), total
     )
-    writes = jax.vmap(one)(jnp.arange(size, dtype=jnp.int32), flat)
+    writes = jax.vmap(one)(jnp.arange(size, dtype=jnp.int32), stored, flat)
     stepped = dict(arrays)
     for name, written in writes.items():
         stepped[name] = written.reshape(block.weight_shape).astype(arrays[name].dtype)

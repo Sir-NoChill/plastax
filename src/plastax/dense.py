@@ -24,7 +24,7 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array
 
-from plastax._types import DEAD, FROM_ID, TO_ID, ConnIdx
+from plastax._types import ACTIVATION, DEAD, FROM_ID, TO_ID, ConnIdx, UnitField
 from plastax.state import Columns, DenseBlock, UnitRun, UnitRuns
 from plastax.views import ConnView
 
@@ -275,6 +275,32 @@ def read(
         size = int(np.prod(end.shape, dtype=np.int64))
         return column[end.start : end.start + size].reshape(shape)
     return column[jnp.asarray(ids_of(end))].reshape(shape)
+
+
+def constant_sources(
+    block: DenseBlock, field: UnitField[Any], dtype: Any
+) -> Array | None:
+    """Give a block's sources' values of a field, when they are known at build.
+
+    A bias's sources are its `one`, a constant unit that keeps its value
+    (`DenseBlock.src_constant`). Its product is then its weights times that
+    value, which XLA folds when the value is 1: the weights are added as they
+    are, as a function adds its bias, with no read of the activation column
+    and no multiplication.
+
+    Args:
+        block: The block.
+        field: The field the block reads at its sources.
+        dtype: The field's dtype.
+
+    Returns:
+        The value at every source, in `block.src_shape`, for the activation
+        of a block whose sources are one constant. None otherwise: the field
+        is read from the column.
+    """
+    if block.src_constant is None or field.name != ACTIVATION.name:
+        return None
+    return jnp.full(block.src_shape, block.src_constant, dtype)
 
 
 type Parts = tuple[Array, ...]

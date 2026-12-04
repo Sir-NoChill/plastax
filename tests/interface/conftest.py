@@ -26,6 +26,7 @@ SMOKE: dict[str, tuple[str, ...]] = {
         "test_hints.py",
     ),
     "dense-walk": ("test_dense_walk.py",),
+    "dense-bias": ("test_dense_bias.py",),
     "shared-weights": (
         "test_shared_weights.py",
         "test_shared_weight_pruning.py",

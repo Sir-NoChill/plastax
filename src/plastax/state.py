@@ -225,6 +225,13 @@ class DenseBlock:
             grid with its channels and `dst_shape` the output grid with the
             same channels. It is not a product: what it sends forward is
             combined with `max`, and its weights are not read.
+        src_constant: The activation every source holds, when every source
+            is a constant unit and they all hold the same value: the `one`
+            of a bias. None otherwise, and for a network that does not
+            propagate topologically, in which a constant is not kept. A
+            step uses the value in place of reading the sources' activation
+            (`plastax.dense.constant_sources`), as a function adds a bias
+            without multiplying it by 1.
     """
 
     path: tuple[str, ...]
@@ -237,6 +244,7 @@ class DenseBlock:
     level: int
     conv: Convolution | None = None
     pool: Pooling | None = None
+    src_constant: float | None = None
 
 
 @jax.tree_util.register_dataclass

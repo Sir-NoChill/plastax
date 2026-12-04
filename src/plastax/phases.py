@@ -606,7 +606,14 @@ def _dense_total(
         return dense.read(column, end, shape)
 
     g = at(at_dst, block.dst, block.dst_shape)
-    x = at(at_src, block.src, block.src_shape)
+    # A bias's sources are its constant `one`: not read from the column.
+    column = units[at_src.name]
+    known = dense.constant_sources(block, at_src, column.dtype)
+    x = (
+        at(at_src, block.src, block.src_shape)
+        if known is None
+        else jnp.broadcast_to(known, column.shape[:-1] + block.src_shape)
+    )
     return block, dense.totals(block, g, x)
 
 
@@ -1658,7 +1665,10 @@ class _Walk:
                 g = dense.read(units[field.name], block.dst, block.dst_shape)
                 sent, end = dense.product_transpose(block, w, g), block.src
             else:
-                x = dense.read(units[field.name], block.src, block.src_shape)
+                column = units[field.name]
+                x = dense.constant_sources(block, field, column.dtype)
+                if x is None:
+                    x = dense.read(column, block.src, block.src_shape)
                 sent, end = dense.product(block, w, x), block.dst
             accs[into] = dense.add_into(accs[into], end, sent)
         return accs
@@ -2065,7 +2075,9 @@ def _dense_pass(
             src, dst = block.src, block.dst
             assert isinstance(src, UnitRun) and isinstance(dst, UnitRun)
             if forward:
-                x = dense.read_part(parts[field.name], runs, src, block.src_shape)
+                x = dense.constant_sources(block, field, ACTIVATION.dtype)
+                if x is None:
+                    x = dense.read_part(parts[field.name], runs, src, block.src_shape)
                 if block.pool is not None:
                     pooled = dense.pool(block, x)
                     accs[into] = dense.max_part(accs[into], runs, dst, pooled)

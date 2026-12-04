@@ -685,7 +685,10 @@ def _end(ids: np.ndarray) -> UnitRun | tuple[int, ...]:
 
 
 def _dense_block(
-    block: ConnBlock, levels: np.ndarray, net: type[Network[Any]]
+    block: ConnBlock,
+    levels: np.ndarray,
+    net: type[Network[Any]],
+    constants: np.ndarray | None = None,
 ) -> DenseBlock:
     """Describe a block hinted `Format.DENSE` for the step.
 
@@ -693,6 +696,8 @@ def _dense_block(
         block: The block; `_check_dense` has passed it.
         levels: The level of every unit.
         net: The network class, for a message.
+        constants: The value of every constant unit and NaN at every other
+            unit, or None when no constant is kept (`_kept_constants`).
 
     Returns:
         The block as the step runs it.
@@ -753,7 +758,49 @@ def _dense_block(
             block.shape if block.weight_shape is None else block.weight_shape
         ),
         level=int(on[0]) if on.size else 0,
+        src_constant=_constant_of(block.src, constants),
     )
+
+
+def _kept_constants(record: Record, propagation: Propagation) -> np.ndarray | None:
+    """The value of every constant unit, where a step may rely on it.
+
+    Args:
+        record: The traced topology.
+        propagation: How the network propagates.
+
+    Returns:
+        One value for each unit: a constant unit's value, NaN at every other.
+        None when the network does not propagate topologically: a constant
+        is kept only then (`materialize`).
+    """
+    if propagation is not Propagation.TOPOLOGICAL:
+        return None
+    values = np.full(record.num_units, np.nan, np.float64)
+    for units in record.unit_blocks:
+        if units.constant is not None:
+            size = int(np.prod(units.shape, dtype=np.int64))
+            values[units.start : units.start + size] = units.constant
+    return values
+
+
+def _constant_of(src: np.ndarray, constants: np.ndarray | None) -> float | None:
+    """The value every source of a block holds, if they are one constant.
+
+    Args:
+        src: The block's sources, one id for each connection.
+        constants: As `_dense_block` takes it.
+
+    Returns:
+        The value, when every source is a constant unit of that one value;
+        None otherwise.
+    """
+    if constants is None or src.size == 0:
+        return None
+    held = np.unique(constants[src])
+    if held.size != 1 or np.isnan(held[0]):
+        return None
+    return float(held[0])
 
 
 def materialize[GS](
@@ -917,9 +964,12 @@ def materialize[GS](
     )
     if unstored:
         levels = np.asarray(state.units[LEVEL.name])
+        constants = _kept_constants(record, static.propagation)
         static = dataclasses.replace(
             static,
-            dense=tuple(_dense_block(block, levels, net) for block in unstored),
+            dense=tuple(
+                _dense_block(block, levels, net, constants) for block in unstored
+            ),
         )
         if (
             not stored

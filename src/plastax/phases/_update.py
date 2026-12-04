@@ -37,8 +37,8 @@ from plastax.views import ConnView, UnitView
 
 if TYPE_CHECKING:
     pass
-from plastax.phases._dense import _batched_update_dense_of
-from plastax.phases._scopes import _bucket_spans, phase_scopes
+from plastax.phases._dense import batched_update_dense_of
+from plastax.phases._scopes import bucket_spans, phase_scopes
 
 
 def build_batched_update_conn[GS](
@@ -67,7 +67,7 @@ def build_batched_update_conn[GS](
     ]
     # A dense block is no bucket's: its update is its own, on its own arrays.
     updates += [
-        _batched_update_dense_of(static, update) for update in scopes.update_dense
+        batched_update_dense_of(static, update) for update in scopes.update_dense
     ]
     assert updates  # only built when some connection has an update
 
@@ -117,11 +117,11 @@ def _batched_update_conn_of[GS](
         batch = next(iter(units_b.values())).shape[0]
         g, conns, shared = state.globals_, state.conns, state.shared
         num_shared = next(iter(shared.values())).shape[0]
-        runs = _update_runs(conns, spans)
+        runs = update_runs(conns, spans)
 
         def of_sample(units: Columns) -> tuple[list[Any], Any]:
             # Within a sample: every use, then each shared weight's total.
-            parts = _contributions(uc, units, conns, shared, g, runs)
+            parts = run_contributions(uc, units, conns, shared, g, runs)
             return parts, reduce_uses_by_weight(
                 uc.combine, parts, conns, runs, num_shared
             )
@@ -135,7 +135,7 @@ def _batched_update_conn_of[GS](
             first,
         )
         parts, totals = jax.tree.map(lambda x: x / jnp.float32(batch), summed)
-        conns, shared = _step_shared(uc, conns, shared, g, runs, parts, totals)
+        conns, shared = step_shared(uc, conns, shared, g, runs, parts, totals)
         return dataclasses.replace(state, conns=conns, shared=shared)
 
     def update(state: NetworkState[GS], units_b: Columns) -> NetworkState[GS]:
@@ -184,7 +184,7 @@ def _batched_update_conn_of[GS](
 
         def bucket_update(bucket: Columns, index: int) -> Columns:
             out: Columns = dict(bucket)
-            for span in _bucket_spans(spans, index, bucket):
+            for span in bucket_spans(spans, index, bucket):
                 out = span_update(bucket, out, span)
             return out
 
@@ -227,18 +227,18 @@ def resolved_conns(state: NetworkState[Any]) -> tuple[Columns, ...]:
 type _Run = tuple[int, Span]
 
 
-def _update_runs(
+def update_runs(
     conns: tuple[Columns, ...], spans: tuple[tuple[Span, ...], ...] | None
 ) -> list[_Run]:
     """The runs of slots an update covers, bucket after bucket."""
     return [
         (index, span)
         for index, bucket in enumerate(conns)
-        for span in _bucket_spans(spans, index, bucket)
+        for span in bucket_spans(spans, index, bucket)
     ]
 
 
-def _contributions(
+def run_contributions(
     policy: Any,
     units: Columns,
     conns: tuple[Columns, ...],
@@ -420,7 +420,7 @@ def reduce_uses_by_weight(
     return totals
 
 
-def _step_shared(
+def step_shared(
     policy: Any,
     conns: tuple[Columns, ...],
     shared: Columns,
@@ -530,3 +530,32 @@ def _require_floating_total(policy: object, total: Any) -> None:
             f"Return a float from {name}.contribution (1.0 and 0.0 for a flag), or "
             f"step the network one sample at a time."
         )
+
+
+def sweep_bucket_runs[GS](
+    sweep: Callable[..., Columns],
+    units: Columns,
+    bucket: Columns,
+    g: GS,
+    spans: tuple[tuple[Span, ...], ...] | None,
+    index: int,
+) -> Columns:
+    """Run a connection-update sweep over the runs of one bucket it covers.
+
+    Args:
+        sweep: a `sweep.ConnUpdateSweep`.
+        units: the unit columns.
+        bucket: the bucket's columns.
+        g: the globals.
+        spans: the phase's spans for every bucket, or None for every slot.
+        index: the bucket.
+
+    Returns:
+        The bucket's columns after the sweep; the same columns, untouched, for
+        a bucket the phase does not apply in.
+    """
+    if bucket[DEAD.name].shape[0] == 0:
+        return bucket  # No slots: provably empty (see the builder).
+    if spans is None:
+        return sweep(units, bucket, g)
+    return sweep(units, bucket, g, spans[index]) if spans[index] else bucket

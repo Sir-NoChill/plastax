@@ -53,15 +53,15 @@ from plastax.phases._product import (
     xla_bucket_product,
 )
 from plastax.phases._scopes import (
-    _bucket_spans,
-    _shard_axis,
-    _shard_sum,
-    _store,
+    bucket_spans,
     phase_scopes,
+    shard_axis_of,
+    shard_sum,
+    shared_store,
 )
 
 
-def _has_product(pass_: Any) -> bool:
+def has_product(pass_: Any) -> bool:
     """Whether a batched pass is worth running as sparse products.
 
     A connection policy has the product form when it declares a linear input
@@ -149,7 +149,7 @@ def _product_over(
         product: a `bucket_product`.
         bucket: the bucket's columns.
         x: `(num_units, batch)` input values.
-        runs: the runs of slots (`_bucket_spans`).
+        runs: the runs of slots (`bucket_spans`).
         rows: the accumulation target column.
         cols: the other endpoint's column.
 
@@ -257,7 +257,7 @@ class _Walk:
         """
         accs = list(accs)
         for accumulate, into, spans in self.sends:
-            runs = _bucket_spans(spans, index, bucket)
+            runs = bucket_spans(spans, index, bucket)
             if runs:
                 accs[into] = accumulate(
                     units,
@@ -386,7 +386,7 @@ def resets_written_accumulators() -> bool:
     return jax.default_backend() != "cpu"
 
 
-def _walk_of(pass_: Any, static: NetworkStatic, *, forward: bool) -> _Walk:
+def walk_of(pass_: Any, static: NetworkStatic, *, forward: bool) -> _Walk:
     """Build the accumulate and apply functions of a pass.
 
     Args:
@@ -413,7 +413,7 @@ def _walk_of(pass_: Any, static: NetworkStatic, *, forward: bool) -> _Walk:
                 pass_.reducer(send.into),
                 num_units=num_units,
                 indices_are_sorted=False,
-                shard_axis=_shard_axis(static),
+                shard_axis=shard_axis_of(static),
             ),
             send.into,
             send.spans,
@@ -479,7 +479,7 @@ def _send_bucket(
     """
     accs = list(accs)
     for send, (accumulate, into, spans) in zip(pass_.sends, walk.sends, strict=True):
-        runs = _bucket_spans(spans, index, bucket)
+        runs = bucket_spans(spans, index, bucket)
         if not runs:
             continue
         field = linear_input_field(send.policy, pass_.reducer(into))
@@ -497,7 +497,9 @@ def _send_bucket(
             accumulate: Callable[..., Any] = accumulate,
             given: Any = None if spans is None else runs,
         ) -> Any:
-            return accumulate(units, bucket, acc, state.globals_, given, _store(state))
+            return accumulate(
+                units, bucket, acc, state.globals_, given, shared_store(state)
+            )
 
         accs[into] = jax.vmap(one)(units_b, accs[into])
     return accs
@@ -520,7 +522,7 @@ def build_csr_forward[GS](
 
     Args:
         net: the network's trait class; one connection policy of its forward
-            pass has the product form (`_has_product`).
+            pass has the product form (`has_product`).
         static: static network configuration.
         engine: the bucket product (see `bucket_product`).
 
@@ -528,11 +530,11 @@ def build_csr_forward[GS](
         `(state, batched_units) -> batched_units` after the forward.
     """
     pass_ = phase_scopes(net, static).forward
-    assert _has_product(pass_)  # only built when a product is to be had
-    walk = _walk_of(pass_, static, forward=True)
+    assert has_product(pass_)  # only built when a product is to be had
+    walk = walk_of(pass_, static, forward=True)
     num_units = static.num_units
     not_input = ~unit_id_mask(static.input_ids, num_units)
-    reduce_shards = _shard_sum(static)
+    reduce_shards = shard_sum(static)
     product = bucket_product(engine, num_units)
     vapply = jax.vmap(walk.apply, in_axes=(0, 0, None, None))
     # A dense block is no bucket's: it sends beside the bucket of its level.
@@ -578,7 +580,7 @@ def build_csr_backward[GS](
 
     Args:
         net: the network's trait class; one connection policy of its backward
-            pass has the product form (`_has_product`).
+            pass has the product form (`has_product`).
         static: static network configuration.
         engine: the bucket product (see `bucket_product`).
 
@@ -586,15 +588,15 @@ def build_csr_backward[GS](
         `(state, batched_units) -> batched_units` after the backward.
     """
     pass_ = phase_scopes(net, static).backward
-    assert pass_ is not None and _has_product(pass_)
-    walk = _walk_of(pass_, static, forward=False)
+    assert pass_ is not None and has_product(pass_)
+    walk = walk_of(pass_, static, forward=False)
     num_units = static.num_units
     num_levels = len(static.level_capacities)
     not_input = ~unit_id_mask(static.input_ids, num_units)
     vapply = jax.vmap(walk.apply, in_axes=(0, 0, None, None))
     # A dense block is no bucket's: it sends beside the bucket of its level.
     vsend = jax.vmap(walk.send_dense, in_axes=(0, None, None, 0))
-    reduce_shards = _shard_sum(static)
+    reduce_shards = shard_sum(static)
     product = bucket_product(engine, num_units)
 
     def backward(state: NetworkState[GS], units_b: Columns) -> Columns:

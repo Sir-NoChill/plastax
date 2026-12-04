@@ -47,19 +47,19 @@ if TYPE_CHECKING:
 from plastax.phases._scopes import (
     Phase,
     StepInputs,
-    _bucket_spans,
-    _store,
-    _swept,
+    bucket_spans,
     phase_scopes,
+    shared_store,
 )
 from plastax.phases._update import (
-    _contributions,
-    _step_shared,
-    _update_runs,
     prune_weights,
     reduce_uses_by_weight,
+    run_contributions,
+    step_shared,
+    sweep_bucket_runs,
+    update_runs,
 )
-from plastax.phases._walk import _walk_of
+from plastax.phases._walk import walk_of
 
 
 def per_sample_written_fields[GS](
@@ -89,12 +89,12 @@ def per_sample_written_fields[GS](
         Each written column's name, mapped to the first phase writing it.
     """
     phases: list[tuple[str, Phase[GS]]] = [
-        ("forward_pass", _build_forward_phase(net, static))
+        ("forward_pass", build_forward_phase(net, static))
     ]
     if net.loss is not None:
-        phases.append(("loss", _build_loss_phase(net, static)))
+        phases.append(("loss", build_loss_phase(net, static)))
     if phase_scopes(net, static).backward is not None:
-        phases.append(("backward_pass", _build_backward_phase(net, static)))
+        phases.append(("backward_pass", build_backward_phase(net, static)))
     if phase_scopes(net, static).update_unit:
         phases.append(("update_unit", build_update_unit_phase(net, static)))
     written: dict[str, str] = {ACTIVATION.name: "the input scatter"}
@@ -117,15 +117,13 @@ def per_sample_written_fields[GS](
     return written
 
 
-def _build_forward_phase[GS](
-    net: type[Network[GS]], static: NetworkStatic
-) -> Phase[GS]:
+def build_forward_phase[GS](net: type[Network[GS]], static: NetworkStatic) -> Phase[GS]:
     if net.propagation is Propagation.PIPELINE:
         # level_capacities is a 1-tuple -- the single flat bucket is
         # state.conns[0]: no level structure, one hop per step, every unit
         # but the inputs written. An input keeps what the step's input
         # scatter wrote.
-        walk = _walk_of(phase_scopes(net, static).forward, static, forward=True)
+        walk = walk_of(phase_scopes(net, static).forward, static, forward=True)
         not_input = ~unit_id_mask(static.input_ids, static.num_units)
 
         def forward_phase(
@@ -134,7 +132,12 @@ def _build_forward_phase[GS](
             del inputs
             g = state.globals_
             accs = walk.accumulate(
-                state.units, state.conns[0], 0, walk.identities(), g, _store(state)
+                state.units,
+                state.conns[0],
+                0,
+                walk.identities(),
+                g,
+                shared_store(state),
             )
             new_units, _ = walk.apply(state.units, accs, g, not_input)
             return dataclasses.replace(state, units=new_units), jnp.float32(0.0)
@@ -168,7 +171,7 @@ def _build_forward_topological_phase[GS](
     forward half is never written and keeps its activation.
     """
     num_levels = len(static.level_capacities)
-    walk = _walk_of(phase_scopes(net, static).forward, static, forward=True)
+    walk = walk_of(phase_scopes(net, static).forward, static, forward=True)
     not_input = ~unit_id_mask(static.input_ids, static.num_units)
 
     def forward_phase(
@@ -180,7 +183,7 @@ def _build_forward_topological_phase[GS](
         accs = walk.identities()
         for level_idx in range(num_levels):
             accs = walk.accumulate(
-                units, state.conns[level_idx], level_idx, accs, g, _store(state)
+                units, state.conns[level_idx], level_idx, accs, g, shared_store(state)
             )
             accs = walk.send_dense(units, state.dense, level_idx, accs)
             finalize = (unit_level == level_idx + 1) & not_input
@@ -190,7 +193,7 @@ def _build_forward_topological_phase[GS](
     return forward_phase
 
 
-def _build_backward_phase[GS](
+def build_backward_phase[GS](
     net: type[Network[GS]], static: NetworkStatic
 ) -> Phase[GS]:
     if net.propagation is Propagation.PIPELINE:
@@ -198,7 +201,7 @@ def _build_backward_phase[GS](
         # unconditionally, inputs included.
         pass_ = phase_scopes(net, static).backward
         assert pass_ is not None  # only built when some unit has a backward half
-        walk = _walk_of(pass_, static, forward=False)
+        walk = walk_of(pass_, static, forward=False)
         everyone = jnp.ones((static.num_units,), dtype=jnp.bool_)
 
         def backward_phase(
@@ -207,7 +210,12 @@ def _build_backward_phase[GS](
             del inputs
             g = state.globals_
             accs = walk.accumulate(
-                state.units, state.conns[0], 0, walk.identities(), g, _store(state)
+                state.units,
+                state.conns[0],
+                0,
+                walk.identities(),
+                g,
+                shared_store(state),
             )
             new_units, _ = walk.apply(state.units, accs, g, everyone)
             return dataclasses.replace(state, units=new_units), jnp.float32(0.0)
@@ -254,7 +262,7 @@ def _build_backward_topological_phase[GS](
     num_levels = len(static.level_capacities)
     pass_ = phase_scopes(net, static).backward
     assert pass_ is not None  # only built when some unit has a backward half
-    walk = _walk_of(pass_, static, forward=False)
+    walk = walk_of(pass_, static, forward=False)
     not_input = ~unit_id_mask(static.input_ids, static.num_units)
 
     def backward_phase(
@@ -267,7 +275,7 @@ def _build_backward_topological_phase[GS](
         units, accs = walk.apply(units, accs, g, (unit_level == num_levels) & not_input)
         for level_idx in range(num_levels - 1, 0, -1):
             accs = walk.accumulate(
-                units, state.conns[level_idx], level_idx, accs, g, _store(state)
+                units, state.conns[level_idx], level_idx, accs, g, shared_store(state)
             )
             accs = walk.send_dense(units, state.dense, level_idx, accs)
             finalize = (unit_level == level_idx) & not_input
@@ -277,7 +285,7 @@ def _build_backward_topological_phase[GS](
     return backward_phase
 
 
-def _build_loss_phase[GS](net: type[Network[GS]], static: NetworkStatic) -> Phase[GS]:
+def build_loss_phase[GS](net: type[Network[GS]], static: NetworkStatic) -> Phase[GS]:
     loss = net.loss
     assert loss is not None  # build_phases only calls this when set
     # One call over the whole output set: the policy returns the scalar loss
@@ -304,7 +312,7 @@ def _build_loss_phase[GS](net: type[Network[GS]], static: NetworkStatic) -> Phas
     return loss_phase
 
 
-def _build_reset_global_phase[GS](net: type[Network[GS]]) -> Phase[GS]:
+def build_reset_global_phase[GS](net: type[Network[GS]]) -> Phase[GS]:
     reset_global = net.reset_global
     assert reset_global is not None  # build_phases only calls this when set
 
@@ -423,19 +431,19 @@ def build_update_conn_phase[GS](
             num_shared = next(iter(shared.values())).shape[0]
             for scope in scopes:
                 policy = scope.policy
-                runs = _update_runs(conns, scope.spans)
-                parts = _contributions(policy, units, conns, shared, g, runs)
+                runs = update_runs(conns, scope.spans)
+                parts = run_contributions(policy, units, conns, shared, g, runs)
                 totals = reduce_uses_by_weight(
                     policy.combine, parts, conns, runs, num_shared
                 )
-                conns, shared = _step_shared(
+                conns, shared = step_shared(
                     policy, conns, shared, g, runs, parts, totals
                 )
             state = dataclasses.replace(state, conns=conns, shared=shared)
             return state, jnp.float32(0.0)
         for sweep, spans in sweeps:
             conns = tuple(
-                _swept(sweep, units, bucket, g, spans, index)
+                sweep_bucket_runs(sweep, units, bucket, g, spans, index)
                 for index, bucket in enumerate(conns)
             )
         return dataclasses.replace(state, conns=conns), jnp.float32(0.0)
@@ -702,7 +710,7 @@ def build_prune_conn_phase[GS](
         def prune_bucket(bucket_conns: Columns, index: int) -> Columns:
             # With the store: a predicate that reads a field of a shared weight
             # sees the weight's value through every use of it.
-            c_view = ConnView(bucket_conns, _store(state))
+            c_view = ConnView(bucket_conns, shared_store(state))
             dead = bucket_conns[DEAD.name]
             tested = False
             # Each policy tests its own runs of the bucket. One that removes
@@ -715,7 +723,7 @@ def build_prune_conn_phase[GS](
                 def per_conn(cid: jax.Array, pc: Any = pc) -> jax.Array:
                     return jnp.asarray(pc.predicate(u_view, c_view, ConnIdx(cid), g))
 
-                for span in _bucket_spans(scope.spans, index, bucket_conns):
+                for span in bucket_spans(scope.spans, index, bucket_conns):
                     # Each connection is given its slot in the bucket.
                     should_die = jax.vmap(per_conn)(jnp.arange(*span, dtype=jnp.int32))
                     dead = put(dead, span, cut(dead, span) | should_die)
@@ -729,7 +737,7 @@ def build_prune_conn_phase[GS](
         new_conns = tuple(
             prune_bucket(bucket, index) for index, bucket in enumerate(state.conns)
         )
-        store = _store(state)
+        store = shared_store(state)
         for scope in scopes:
             if not prunes_per_weight(scope.policy):
                 continue
@@ -739,7 +747,7 @@ def build_prune_conn_phase[GS](
             runs = [
                 (index, span)
                 for index, bucket in enumerate(new_conns)
-                for span in _bucket_spans(scope.spans, index, bucket)
+                for span in bucket_spans(scope.spans, index, bucket)
             ]
             new_conns = prune_weights(scope.policy, new_conns, store, g, runs)
         return dataclasses.replace(state, conns=new_conns), jnp.float32(0.0)

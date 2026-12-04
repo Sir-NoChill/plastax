@@ -1,6 +1,6 @@
 """The whole-output loss phase.
 
-`_build_loss_phase` calls the policy's `calculate_loss` once over every output
+`build_loss_phase` calls the policy's `calculate_loss` once over every output
 and scatters the returned seed into the policy's declared `seed_field` in one
 pass. Pinned here: the phase reports the policy's scalar and writes each seed
 to the right output id (a policy whose seed depends on the unit id catches a
@@ -20,7 +20,7 @@ import pytest
 
 import plastax as px
 from plastax.phases import StepInputs
-from plastax.phases._phases import _build_loss_phase
+from plastax.phases._phases import build_loss_phase
 from plastax.views import UnitWrite
 
 LossGrad = px.UnitField[np.float32]("loss_grad")
@@ -101,7 +101,7 @@ def _fan_out_net(
 def _loss_eqn_count(num_outputs: int) -> int:
     """Equations in the traced loss phase for a net with `num_outputs` outputs."""
     static, state = _fan_out_net(num_outputs)
-    phase = _build_loss_phase(_Net, static)
+    phase = build_loss_phase(_Net, static)
     targets = jnp.zeros((num_outputs,), dtype=jnp.float32)
     jaxpr = jax.make_jaxpr(phase)(state, StepInputs(inputs=_NO_INPUT, targets=targets))
     return len(jaxpr.jaxpr.eqns)
@@ -116,7 +116,7 @@ def test_loss_matches_scalar_reference() -> None:
     targets = rng.standard_normal(num_outputs).astype(np.float32)
     state.units[px.ACTIVATION.name] = jnp.asarray(activations)
 
-    phase = _build_loss_phase(_Net, static)
+    phase = build_loss_phase(_Net, static)
     new_state, total = phase(
         state, StepInputs(inputs=_NO_INPUT, targets=jnp.asarray(targets))
     )
@@ -194,7 +194,7 @@ def test_softmax_cross_entropy_is_stable_for_overflowing_logits() -> None:
     logits = np.asarray([1000.0, 999.0, 997.5, 1000.25, 990.0], np.float32)
     targets = np.asarray([0.0, 0.25, 0.0, 0.75, 0.0], np.float32)
     state.units[px.ACTIVATION.name] = jnp.asarray(np.concatenate([[0.0], logits]))
-    phase = _build_loss_phase(_SoftmaxNet, static)
+    phase = build_loss_phase(_SoftmaxNet, static)
     new_state, loss = phase(
         state, StepInputs(inputs=_NO_INPUT, targets=jnp.asarray(targets))
     )

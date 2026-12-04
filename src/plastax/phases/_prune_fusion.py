@@ -47,9 +47,9 @@ from plastax.views import ConnView, UnitView
 
 if TYPE_CHECKING:
     pass
-from plastax.phases._claim import _FREE_BLOCK, free_block_length
+from plastax.phases._claim import FREE_BLOCK, free_block_length
 from plastax.phases._product import linear_input_field, nvidia_triton_available
-from plastax.phases._scopes import Phase, StepInputs, _shard_axis, phase_scopes
+from plastax.phases._scopes import Phase, StepInputs, phase_scopes, shard_axis_of
 
 # ---------------------------------------------------------------------------
 # Prune-into-forward fusion (streaming step)
@@ -766,12 +766,12 @@ def _compile_fused_kernel(source: str) -> Any:
     return module.fused_forward_prune
 
 
-def free_block_len(cap: int, max_block: int = _FREE_BLOCK) -> tuple[int, int]:
+def free_block_len(cap: int, max_block: int = FREE_BLOCK) -> tuple[int, int]:
     """A free-slot block length (see `free_block_length`), and the padding.
 
     Args:
         cap: The bucket (or shard slice) capacity.
-        max_block: As for `free_block_length`: `_FREE_BLOCK` (1024) gives
+        max_block: As for `free_block_length`: `FREE_BLOCK` (1024) gives
             `count_free_blocks`' blocks, `TRITON_CLAIM_BLOCK` the Triton
             claim's.
 
@@ -791,7 +791,7 @@ def triton_forward_prune(
     pred_units: Columns,
     globals_: Any,
     *,
-    count_block: int = _FREE_BLOCK,
+    count_block: int = FREE_BLOCK,
 ) -> tuple[
     Float[Array, " num_units"], Bool[Array, " cap"], Int32[Array, " blocks"], int
 ]:
@@ -873,7 +873,7 @@ def build_fused_forward_prune_phase[GS](
     *,
     dead_sink: list[Any],
     free_sink: list[Any],
-    count_block: int = _FREE_BLOCK,
+    count_block: int = FREE_BLOCK,
 ) -> Phase[GS]:
     """The forward phase with the prune predicate evaluated in its sweep.
 
@@ -898,7 +898,7 @@ def build_fused_forward_prune_phase[GS](
             count_block)`, not cumulative) or None.
         count_block: The largest free-count block length (see
             `free_block_length`): `TRITON_CLAIM_BLOCK` when the Triton claim
-            reads the counts, else `_FREE_BLOCK`.
+            reads the counts, else `FREE_BLOCK`.
 
     Returns:
         The fused forward phase.
@@ -914,7 +914,7 @@ def build_fused_forward_prune_phase[GS](
         fu,
         num_units=num_units,
         indices_are_sorted=False,
-        shard_axis=_shard_axis(static),
+        shard_axis=shard_axis_of(static),
     )
     apply = build_forward_apply(fu, num_units=num_units)
     not_input = ~unit_id_mask(static.input_ids, num_units)

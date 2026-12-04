@@ -49,16 +49,16 @@ from plastax.phases._claim import (
     TRITON_CLAIM_BLOCK,
     GrowthClaim,
     GrowthRemainder,
-    _live_conn_count,
-    _raise_on_overflow,
+    count_live,
     free_block_length,
     pipeline_claim,
+    raise_on_overflow,
     triton_claim,
     triton_claim_applies,
     xla_claim,
     xla_claim_buckets,
 )
-from plastax.phases._scopes import Phase, StepInputs, _shard_axis
+from plastax.phases._scopes import Phase, StepInputs, shard_axis_of
 from plastax.phases._select import (
     commit_values,
     level_major,
@@ -187,7 +187,7 @@ def build_add_conn_phase[GS](
     # slice and coordinates growth across shards with collectives -- entirely
     # device-resident, no host round-trip. Both reduce to the single-device
     # identity (num_shards == 1, shard_axis is None) when unsharded.
-    shard_axis = _shard_axis(static)
+    shard_axis = shard_axis_of(static)
     num_shards = static.sharding.num_shards if static.sharding is not None else 1
 
     # Optional candidate reduction: `candidates = "shortlist"` (M =
@@ -594,10 +594,10 @@ def build_add_conn_phase[GS](
         tail_start = state.tail_start
         # The pipeline and Triton claims count their growth as the change in
         # live connections (unused, and so never computed, by the XLA claim).
-        live_before = _live_conn_count(state.conns)
+        live_before = count_live(state.conns)
 
         def live_growth(conns: list[Columns]) -> jax.Array:
-            grown = _live_conn_count(tuple(conns)) - live_before
+            grown = count_live(tuple(conns)) - live_before
             if shard_axis is not None:
                 # Each shard counts its own slice of the arena; the step's
                 # total is their sum, replicated like every other scalar on
@@ -677,7 +677,7 @@ def build_add_conn_phase[GS](
             # Raises inline when the phase runs eagerly; under jit the
             # callback raises on the host when the step is consumed
             # (best-effort asynchronous, like any runtime error in XLA).
-            jax.debug.callback(_raise_on_overflow, overflow)
+            jax.debug.callback(raise_on_overflow, overflow)
         new_state = dataclasses.replace(
             state,
             conns=tuple(new_conns),
@@ -800,7 +800,7 @@ def build_growth_retry[GS](
     Returns:
         `(state, remainder) -> (state, still dropped)`.
     """
-    shard_axis = _shard_axis(static)
+    shard_axis = shard_axis_of(static)
     num_shards = static.sharding.num_shards if static.sharding is not None else 1
     is_pipeline = net.propagation is Propagation.PIPELINE
 

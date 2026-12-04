@@ -138,7 +138,7 @@ def reduce_batch_units(
     return out
 
 
-def _store(state: NetworkState[Any]) -> Columns | None:
+def shared_store(state: NetworkState[Any]) -> Columns | None:
     """The network's store of shared weights, or None when it has none.
 
     None, and not an empty store, so that a network with no shared weight is
@@ -153,7 +153,7 @@ def _store(state: NetworkState[Any]) -> Columns | None:
     return state.shared or None
 
 
-def _bucket_spans(
+def bucket_spans(
     spans: tuple[tuple[Span, ...], ...] | None, index: int, bucket: Columns
 ) -> tuple[Span, ...]:
     """The runs of one bucket a connection phase covers.
@@ -178,48 +178,19 @@ def _bucket_spans(
     return spans[index]
 
 
-def _swept[GS](
-    sweep: Callable[..., Columns],
-    units: Columns,
-    bucket: Columns,
-    g: GS,
-    spans: tuple[tuple[Span, ...], ...] | None,
-    index: int,
-) -> Columns:
-    """Run a connection-update sweep over the runs of one bucket it covers.
-
-    Args:
-        sweep: a `sweep.ConnUpdateSweep`.
-        units: the unit columns.
-        bucket: the bucket's columns.
-        g: the globals.
-        spans: the phase's spans for every bucket, or None for every slot.
-        index: the bucket.
-
-    Returns:
-        The bucket's columns after the sweep; the same columns, untouched, for
-        a bucket the phase does not apply in.
-    """
-    if bucket[DEAD.name].shape[0] == 0:
-        return bucket  # No slots: provably empty (see the builder).
-    if spans is None:
-        return sweep(units, bucket, g)
-    return sweep(units, bucket, g, spans[index]) if spans[index] else bucket
-
-
-def _shard_sum(static: NetworkStatic) -> Callable[[jax.Array], jax.Array]:
+def shard_sum(static: NetworkStatic) -> Callable[[jax.Array], jax.Array]:
     """All-reduce a per-shard partial under Scheme-A; identity when unsharded.
 
     Each shard's CSR view covers only its slice of the bucket's edges, so the
     sparse products are partial sums, combined exactly like the edge-list
     sweep's segment reductions.
     """
-    axis = _shard_axis(static)
+    axis = shard_axis_of(static)
     if axis is None:
         return lambda x: x
     return lambda x: monoid.sum_.collective(x, axis)
 
 
-def _shard_axis(static: NetworkStatic) -> str | None:
+def shard_axis_of(static: NetworkStatic) -> str | None:
     """Return the Scheme-A mesh axis name, or None when unsharded."""
     return static.sharding.axis_name if static.sharding is not None else None

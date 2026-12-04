@@ -22,7 +22,7 @@ from jaxtyping import Array, Bool
 
 from plastax.network import Network
 from plastax.phases._add_conn import build_add_conn_phase
-from plastax.phases._claim import _FREE_BLOCK, TRITON_CLAIM_BLOCK, triton_claim_applies
+from plastax.phases._claim import FREE_BLOCK, TRITON_CLAIM_BLOCK, triton_claim_applies
 from plastax.phases._dense import (
     build_dense_forward,
     build_dense_passes,
@@ -31,13 +31,13 @@ from plastax.phases._dense import (
     runs_dense_forward,
 )
 from plastax.phases._phases import (
-    _build_backward_phase,
-    _build_forward_phase,
-    _build_loss_phase,
-    _build_reset_global_phase,
     build_add_unit_phase,
+    build_backward_phase,
+    build_forward_phase,
+    build_loss_phase,
     build_prune_conn_phase,
     build_prune_unit_phase,
+    build_reset_global_phase,
     build_update_conn_phase,
     build_update_unit_phase,
 )
@@ -48,7 +48,7 @@ from plastax.phases._prune_fusion import (
 )
 from plastax.phases._scopes import Phase, StepInputs, phase_scopes
 from plastax.phases._update import build_batched_update_conn
-from plastax.phases._walk import _has_product, build_csr_backward, build_csr_forward
+from plastax.phases._walk import build_csr_backward, build_csr_forward, has_product
 from plastax.state import Columns, NetworkState, NetworkStatic
 
 __all__ = [
@@ -110,7 +110,7 @@ def build_phases[GS](
             TRITON_CLAIM_BLOCK
             if net.resolved().grow_conn is not None
             and triton_claim_applies(static, growth)
-            else _FREE_BLOCK
+            else FREE_BLOCK
         )
         phases: list[Phase[GS]] = [
             build_fused_forward_prune_phase(
@@ -123,12 +123,12 @@ def build_phases[GS](
             )
         ]
     else:
-        phases = [_build_forward_phase(net, static)]
+        phases = [build_forward_phase(net, static)]
     if net.loss is not None:
-        phases.append(_build_loss_phase(net, static))
+        phases.append(build_loss_phase(net, static))
     scopes = phase_scopes(net, static)
     if scopes.backward is not None:
-        phases.append(_build_backward_phase(net, static))
+        phases.append(build_backward_phase(net, static))
     if scopes.update_unit:
         phases.append(build_update_unit_phase(net, static))
     if scopes.update_conn:
@@ -146,7 +146,7 @@ def build_phases[GS](
     if net.resolved().grow_unit is not None:
         phases.append(build_add_unit_phase(net, static))
     if scopes.grow_conn:
-        # Imported here: plastax.layer_growth imports this module.
+        # Imported here: plastax.layer_growth imports from this package.
         from plastax.layer_growth import build_layer_growth_phase
 
         phases.append(build_layer_growth_phase(net, static))
@@ -163,7 +163,7 @@ def build_phases[GS](
             )
         )
     if net.reset_global is not None:
-        phases.append(_build_reset_global_phase(net))
+        phases.append(build_reset_global_phase(net))
     return tuple(phases)
 
 
@@ -233,21 +233,21 @@ def build_batched_phases[GS](
     Returns:
         The per-sample, update, and structural phases.
     """
-    forward = _build_forward_phase(net, static)
-    loss = _build_loss_phase(net, static) if net.loss is not None else None
+    forward = build_forward_phase(net, static)
+    loss = build_loss_phase(net, static) if net.loss is not None else None
     scopes = phase_scopes(net, static)
     backward = (
-        _build_backward_phase(net, static) if scopes.backward is not None else None
+        build_backward_phase(net, static) if scopes.backward is not None else None
     )
     update_unit = build_update_unit_phase(net, static) if scopes.update_unit else None
     csr_forward = (
         build_csr_forward(net, static, engine=engine)
-        if engine is not None and _has_product(scopes.forward)
+        if engine is not None and has_product(scopes.forward)
         else None
     )
     csr_backward = (
         build_csr_backward(net, static, engine=engine)
-        if engine is not None and _has_product(scopes.backward)
+        if engine is not None and has_product(scopes.backward)
         else None
     )
     dense_passes = None
@@ -265,7 +265,7 @@ def build_batched_phases[GS](
     if net.resolved().grow_unit is not None:
         structural.append(build_add_unit_phase(net, static))
     if scopes.grow_conn:
-        # Imported here: plastax.layer_growth imports this module.
+        # Imported here: plastax.layer_growth imports from this package.
         from plastax.layer_growth import build_layer_growth_phase
 
         structural.append(build_layer_growth_phase(net, static))
@@ -280,7 +280,7 @@ def build_batched_phases[GS](
             )
         )
     if net.reset_global is not None:
-        structural.append(_build_reset_global_phase(net))
+        structural.append(build_reset_global_phase(net))
     update = (
         build_batched_update_conn(net, static)
         if scopes.update_conn or scopes.update_dense

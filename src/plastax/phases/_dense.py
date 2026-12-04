@@ -83,7 +83,7 @@ def _stepped_dense[GS](
     return dataclasses.replace(state, dense=tuple(arrays))
 
 
-def _batched_update_dense_of[GS](
+def batched_update_dense_of[GS](
     static: NetworkStatic, update: Any
 ) -> Callable[[NetworkState[GS], Columns], NetworkState[GS]]:
     """One dense block's update from a batch of unit states.
@@ -473,7 +473,7 @@ def _dense_loss(
 ) -> Callable[[_Split, jax.Array, Any], jax.Array]:
     """The loss of a network with no connection rows, on columns held by runs.
 
-    What `_build_loss_phase` does on whole columns. When the outputs are one
+    What `build_loss_phase` does on whole columns. When the outputs are one
     whole run, the policy's read of every output (`UnitView.gather` with the
     ids it was handed) is that run's array and its seed is written as that
     run's array of the seed column. Otherwise the columns it reads are put

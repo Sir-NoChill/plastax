@@ -243,7 +243,7 @@ def candidates_per_level(
     return src, dst
 
 
-def _propose_rngs(
+def propose_rngs(
     seed: int, step: jax.Array, proposer_key: jax.Array, j: jax.Array
 ) -> rng_mod.Rng:
     """The draw stream of one proposal site (growth stream).
@@ -293,7 +293,7 @@ def candidates_propose[GS](
     """
 
     def propose_one(j: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
-        rng = _propose_rngs(seed, step, jnp.uint32(0), j)
+        rng = propose_rngs(seed, step, jnp.uint32(0), j)
         s_, d_, score_ = propose_fn(u_view, j, g, rng)
         return (
             jnp.asarray(s_, jnp.int32),
@@ -304,7 +304,7 @@ def candidates_propose[GS](
     p_src, p_dst, p_score = jax.vmap(propose_one)(
         jnp.arange(num_proposals, dtype=jnp.int32)
     )
-    return _clamp_proposals(p_src, p_dst, p_score, num_units)
+    return clamp_proposals(p_src, p_dst, p_score, num_units)
 
 
 def candidates_propose_per_unit[GS](
@@ -343,7 +343,7 @@ def candidates_propose_per_unit[GS](
     def propose_one(
         i: jax.Array, j: jax.Array
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
-        rng = _propose_rngs(seed, step, i.astype(jnp.uint32), j)
+        rng = propose_rngs(seed, step, i.astype(jnp.uint32), j)
         s_, d_, score_ = propose_fn(u_view, UnitIdx(i), j, g, rng)
         return (
             jnp.asarray(s_, jnp.int32),
@@ -354,7 +354,7 @@ def candidates_propose_per_unit[GS](
     i_flat = jnp.repeat(jnp.arange(num_units, dtype=jnp.int32), num_proposals)
     j_flat = jnp.tile(jnp.arange(num_proposals, dtype=jnp.int32), num_units)
     p_src, p_dst, p_score = jax.vmap(propose_one)(i_flat, j_flat)
-    return _clamp_proposals(p_src, p_dst, p_score, num_units)
+    return clamp_proposals(p_src, p_dst, p_score, num_units)
 
 
 def _gather_replicated(
@@ -510,7 +510,7 @@ def candidates_propose_per_conn[GS](
         cid: jax.Array, j: jax.Array
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
         key = rng_mod.conn_key(c_src[cid], c_dst[cid], occ[cid])
-        rng = _propose_rngs(seed, step, key, j)
+        rng = propose_rngs(seed, step, key, j)
         s_, d_, score_ = propose_fn(u_view, c_view, ConnIdx(cid), j, g, rng)
         return (
             jnp.asarray(s_, jnp.int32),
@@ -530,12 +530,12 @@ def candidates_propose_per_conn[GS](
     by_rank = jnp.moveaxis(props, 1, 0).reshape(3, total, num_proposals)[:, perm]
     p_src, p_dst, p_bits = by_rank.reshape(3, total * num_proposals)
     p_score = jax.lax.bitcast_convert_type(p_bits, jnp.float32)
-    src, dst, score, in_range = _clamp_proposals(p_src, p_dst, p_score, num_units)
+    src, dst, score, in_range = clamp_proposals(p_src, p_dst, p_score, num_units)
     live_proposer = jnp.repeat(~g_dead[perm], num_proposals)
     return src, dst, score, in_range & live_proposer
 
 
-def _clamp_proposals(
+def clamp_proposals(
     p_src: jax.Array, p_dst: jax.Array, p_score: jax.Array, num_units: int
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """Veto out-of-range proposal ids and clamp them for safe gathers.

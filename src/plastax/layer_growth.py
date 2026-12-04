@@ -34,10 +34,10 @@ from plastax.layers._scope import GrowScope
 from plastax.network import Network
 from plastax.phases import Phase, StepInputs
 from plastax.phases._candidates import (
-    _clamp_proposals,
-    _propose_rngs,
+    clamp_proposals,
     dedupe_live,
     dedupe_step,
+    propose_rngs,
 )
 from plastax.phases._claim import GrowthClaim, xla_claim
 from plastax.phases._scopes import phase_scopes
@@ -136,7 +136,7 @@ def _grow_scope[GS](
         propose: Callable[..., Any] = rule.propose
 
         def propose_one(j: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
-            rng = _propose_rngs(static.seed, state.step, key, j)
+            rng = propose_rngs(static.seed, state.step, key, j)
             src_, dst_, score_ = propose(u_view, view, j, g, rng)
             return (
                 jnp.asarray(src_, jnp.int32),
@@ -144,7 +144,7 @@ def _grow_scope[GS](
                 jnp.asarray(score_, jnp.float32),
             )
 
-        src, dst, score, ok = _clamp_proposals(
+        src, dst, score, ok = clamp_proposals(
             *jax.vmap(propose_one)(jnp.arange(number, dtype=jnp.int32)), num_units
         )
     else:
@@ -246,7 +246,7 @@ def _grow_weights[GS](
     propose: Callable[..., Any] = rule.propose
 
     def propose_one(j: jax.Array) -> tuple[jax.Array, jax.Array]:
-        rng = _propose_rngs(static.seed, state.step, key, j)
+        rng = propose_rngs(static.seed, state.step, key, j)
         weight_, score_ = propose(u_view, view, j, g, rng)
         return jnp.asarray(weight_, jnp.int32), jnp.asarray(score_, jnp.float32)
 

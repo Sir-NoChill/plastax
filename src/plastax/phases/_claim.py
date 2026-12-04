@@ -29,7 +29,7 @@ from plastax.phases._product import nvidia_triton_available
 
 # Block length for the two-level free-slot search: the largest power of two up
 # to this that divides the bucket, so the per-block counts are a plain reshape.
-_FREE_BLOCK = 1024
+FREE_BLOCK = 1024
 
 
 # jnp.searchsorted's default method ("scan") is a while loop, one tiny kernel
@@ -133,7 +133,7 @@ def repeats_earlier(
     return repeated
 
 
-def free_block_length(capacity: int, max_block: int = _FREE_BLOCK) -> int:
+def free_block_length(capacity: int, max_block: int = FREE_BLOCK) -> int:
     """The block length of a bucket's per-block free counts.
 
     The largest power of two up to `max_block` dividing `capacity`, so the
@@ -156,7 +156,7 @@ def free_block_length(capacity: int, max_block: int = _FREE_BLOCK) -> int:
 
 
 def free_block_counts(
-    dead: Bool[Array, " cap"], max_block: int = _FREE_BLOCK
+    dead: Bool[Array, " cap"], max_block: int = FREE_BLOCK
 ) -> Int32[Array, " blocks"]:
     """Count the free (dead) slots in each block of the bucket.
 
@@ -317,7 +317,7 @@ def nth_free_slots(
     return slot
 
 
-def _live_conn_count(conns: tuple[Columns, ...]) -> jax.Array:
+def count_live(conns: tuple[Columns, ...]) -> jax.Array:
     """Total live (non-DEAD) connections across the buckets, int32 scalar."""
     return sum(
         (jnp.sum(~bucket[DEAD.name]).astype(jnp.int32) for bucket in conns),
@@ -325,7 +325,7 @@ def _live_conn_count(conns: tuple[Columns, ...]) -> jax.Array:
     )
 
 
-def _raise_on_overflow(flag: Any) -> None:
+def raise_on_overflow(flag: Any) -> None:
     """Raise when a growth commit overflowed (`on_overflow = "error"`)."""
     if bool(flag):
         raise RuntimeError(
@@ -469,7 +469,7 @@ def xla_claim_buckets(
     local_free_of: list[jax.Array] = []
     for b, dead_b in enumerate(deads):
         local_capacity = dead_b.shape[0]
-        if k * _FREE_BLOCK <= local_capacity:
+        if k * FREE_BLOCK <= local_capacity:
             given = counts[b]
             if given is None:
                 running[b], block_len[b] = count_free_blocks(dead_b)

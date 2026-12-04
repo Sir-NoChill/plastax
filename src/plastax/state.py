@@ -230,7 +230,7 @@ class DenseBlock:
             of a bias. None otherwise, and for a network that does not
             propagate topologically, in which a constant is not kept. A
             step uses the value in place of reading the sources' activation
-            (`plastax.dense.constant_sources`), as a function adds a bias
+            (`plastax.dense.source_values`), as a function adds a bias
             without multiplying it by 1.
     """
 

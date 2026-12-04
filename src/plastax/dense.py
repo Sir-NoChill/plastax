@@ -17,6 +17,7 @@ update, and what it sends forward is combined with `max` (`max_into`).
 from __future__ import annotations
 
 import string
+from collections.abc import Callable
 from typing import Any
 
 import jax
@@ -277,29 +278,30 @@ def read(
     return column[jnp.asarray(ids_of(end))].reshape(shape)
 
 
-def constant_sources(
-    block: DenseBlock, field: UnitField[Any], dtype: Any
-) -> Array | None:
-    """Give a block's sources' values of a field, when they are known at build.
+def source_values(
+    block: DenseBlock, field: UnitField[Any], dtype: Any, read: Callable[[], Array]
+) -> Array:
+    """Give the values of a field a block reads at its sources.
 
-    A bias's sources are its `one`, a constant unit that keeps its value
-    (`DenseBlock.src_constant`). Its product is then its weights times that
-    value, which XLA folds when the value is 1: the weights are added as they
-    are, as a function adds its bias, with no read of the activation column
-    and no multiplication.
+    Read from the columns (`read`), unless they are known at build. A bias's
+    sources are its `one`, a constant unit that keeps its value
+    (`DenseBlock.src_constant`): its activation is that value, and the column
+    is not read. The block's product is then its weights times the value,
+    which XLA folds when the value is 1: the weights are added as they are, as
+    a function adds its bias, with no read and no multiplication.
 
     Args:
         block: The block.
         field: The field the block reads at its sources.
         dtype: The field's dtype.
+        read: Reads the field at the sources from the columns.
 
     Returns:
-        The value at every source, in `block.src_shape`, for the activation
-        of a block whose sources are one constant. None otherwise: the field
-        is read from the column.
+        The values, in `block.src_shape` when known at build, and as `read`
+        gives them otherwise (with any leading batch axis it has).
     """
     if block.src_constant is None or field.name != ACTIVATION.name:
-        return None
+        return read()
     return jnp.full(block.src_shape, block.src_constant, dtype)
 
 
@@ -561,23 +563,27 @@ def totals(block: DenseBlock, g: Array, x: Array) -> Array:
 
     Given a leading batch axis on both operands, the total is also summed over
     the batch, as one contraction: a matrix for each sample is never formed.
+    The sources may also be given without one, when they are the same for
+    every sample (`source_values`, a bias): the total is then the product of
+    the batch's sum at the destinations with them.
 
     Args:
         block: The block.
         g: The field at its destinations, in `block.dst_shape`, or with one
             leading batch axis.
         x: The field at its sources, in `block.src_shape`, or with the same
-            leading batch axis.
+            leading batch axis as `g`.
 
     Returns:
         The totals, in `block.weight_shape`.
     """
-    batched = g.ndim == len(block.dst_shape) + 1
+    per_sample = x.ndim == len(block.src_shape) + 1
 
     def sent(w: Array) -> Array:
-        if batched:
+        if per_sample:
             return jax.vmap(lambda sample: product(block, w, sample))(x)
-        return product(block, w, x)
+        # The same sources for every sample: one product, sent to each.
+        return jnp.broadcast_to(product(block, w, x), g.shape)
 
     like = jax.ShapeDtypeStruct(block.weight_shape, g.dtype)
     (total,) = jax.linear_transpose(sent, like)(g)

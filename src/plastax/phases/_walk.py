@@ -302,9 +302,12 @@ class _Walk:
                 sent, end = dense.product_transpose(block, w, g), block.src
             else:
                 column = units[field.name]
-                x = dense.constant_sources(block, field, column.dtype)
-                if x is None:
-                    x = dense.read(column, block.src, block.src_shape)
+                x = dense.source_values(
+                    block,
+                    field,
+                    column.dtype,
+                    lambda c=column, b=block: dense.read(c, b.src, b.src_shape),
+                )
                 sent, end = dense.product(block, w, x), block.dst
             accs[into] = dense.add_into(accs[into], end, sent)
         return accs

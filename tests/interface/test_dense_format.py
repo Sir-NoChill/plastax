@@ -599,6 +599,54 @@ def test_training_a_network_of_dense_layers_and_layers_on_rows(
     same_training(got, trained(net(None), x, t, batch=6, layout="edge_list"))
 
 
+class Halved(Identity):
+    def apply(self, u: Any, i: Any, g: Any, acc: Any) -> px.UnitWrite:
+        return px.UnitWrite.of((px.ACTIVATION, 0.5 * acc))
+
+
+def own_policies(hints: list[px.Hint | None]) -> Any:
+    """Three layers, each with policies of its own beside the network's.
+
+    The network's are identity units and adam. The first layer has tanh units,
+    the second its own update (sgd), the third units that halve their input.
+    """
+    layers = [
+        Dense(
+            5, hint=hints[0], forward=px.policies.Forward(conn=Linear(), unit=Linear())
+        ),
+        Dense(
+            5,
+            hint=hints[1],
+            update=px.policies.Update(conn=OPTIMIZERS["sgd"].update().conn),
+        ),
+        Dense(
+            5, hint=hints[2], forward=px.policies.Forward(conn=Linear(), unit=Halved())
+        ),
+    ]
+    return chain((3, 4), *layers, **learning(optimizer=OPTIMIZERS["adam"]))
+
+
+# Stage 6 of the dense format: a network that mixes formats, each layer with its
+# own policies, equals the same network on rows. On the CPU "csr" is the generic
+# BCSR lowering; on a GPU it is cuSPARSE (run 2026-12-04, not by a fast check).
+@pytest.mark.parametrize(
+    ("batch", "layout"),
+    [(None, "auto"), (6, "edge_list"), (6, "csr"), (6, "triton"), (6, "auto")],
+)
+@pytest.mark.parametrize("which", [(1,), (0, 2), (0, 1, 2)])
+def test_layers_with_their_own_policies_train_as_on_rows_in_any_format(
+    batch: int | None, layout: str, which: tuple[int, ...]
+) -> None:
+    hints = [DENSE if k in which else None for k in range(3)]
+    lead = () if batch is None else (batch,)
+    x, t = sample((*lead, 3, 4)), sample((*lead, 3, 5))
+
+    got = trained(own_policies(hints), x, t, batch=batch, layout=layout)
+    want = trained(own_policies([None] * 3), x, t, batch=batch, layout="edge_list")
+
+    same_training(got, want)
+
+
 def test_a_dense_layer_keeps_its_optimizers_state_in_arrays_of_its_own() -> None:
     net = chain((3, 4), Dense(5, hint=DENSE), **learning(optimizer=OPTIMIZERS["adam"]))
     _, state = net.build(KEY)

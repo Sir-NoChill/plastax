@@ -146,7 +146,11 @@ def make_step[GS](
     does; "off" never fuses. The tombstones and free-slot counts match the
     two-pass step exactly; forward sums may differ in summation order. The
     returned step carries the decision as `step.prune_fusion` (a
-    `phases.PruneFusionRecord`). A batched step never fuses.
+    `phases.PruneFusionRecord`). A batched step never fuses. A request for
+    "triton" or "xla" is not a guarantee: where fusing cannot be proven to
+    compute the same, or is not built yet (a dense layer, shared weights,
+    policies of some layers only), the step runs two passes, and the record's
+    reason says which ("cannot fuse:" or "not built:").
 
     `growth` picks the add_conn free-slot claim (see
     `phases.build_add_conn_phase`): "triton" claims and writes every growing
@@ -669,11 +673,11 @@ def _cached_make_step(
             plan = PruneFusionPlan(False, "disabled (fuse_prune='off')")
         elif static.dense:
             # The fused forward is a pass of its own and sends no dense block.
-            plan = PruneFusionPlan(False, "the network has a dense layer")
+            plan = PruneFusionPlan(False, "not built: the network has a dense layer")
         elif static.num_shared:
             # The fused predicate reads a bucket's columns as they are, which
             # do not hold a shared weight; the prune phase reads through.
-            plan = PruneFusionPlan(False, "the network shares weights")
+            plan = PruneFusionPlan(False, "not built: the network shares weights")
         else:
             plan = plan_prune_fusion(net, static, state.globals_, engine=fuse_prune)
         record.plan = plan

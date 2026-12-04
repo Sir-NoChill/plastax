@@ -73,7 +73,16 @@ class PruneFusionPlan:
 
     Attributes:
         fused: Whether the predicate is evaluated inside the forward sweep.
-        reason: Why (or why not), for tests and debugging.
+        reason: Why (or why not), for tests and debugging. A step that does not
+            fuse says which kind of reason it is. "cannot fuse:" means fusing
+            would change what the step computes, or cannot be proven not to:
+            there is no prune_conn, a phase between forward and prune writes
+            what the predicate reads, the predicate reads what the forward
+            computes, or the policies cannot be traced. "not built:" means a
+            fused step would compute the same, and the fused forward does not
+            do it yet: a dense layer, shared weights, policies of some layers
+            only, pruning whole shared weights, prune_unit. "legal, but
+            two-pass:" and "disabled" are the choice of `fuse_prune`.
         engine: "triton" (one jax_triton kernel per bucket) or "xla" when
             fused, else None.
         forwarded: Unit fields the forward writes and the predicate reads.
@@ -233,17 +242,21 @@ def plan_prune_fusion[GS](
     if not phase_scopes(net, static).whole:
         # The plan below reads the network's own policies, and the fused
         # kernel evaluates the predicate over a whole bucket.
-        return PruneFusionPlan(False, "a policy applies to some layers only")
+        return PruneFusionPlan(False, "not built: a policy applies to some layers only")
     pc = net.resolved().prune_conn
     if pc is None:
-        return PruneFusionPlan(False, "no prune_conn")
+        return PruneFusionPlan(False, "cannot fuse: no prune_conn")
     if prunes_per_weight(pc):
         # Its predicate is asked once per weight, not once per row of a sweep.
-        return PruneFusionPlan(False, "the pruning removes whole shared weights")
+        return PruneFusionPlan(
+            False, "not built: the pruning removes whole shared weights"
+        )
     if net.resolved().prune_unit is not None:
         # The fused forward's tombstones replace the dead masks at the
         # prune_conn slot, which would revive the edges prune_unit killed.
-        return PruneFusionPlan(False, "prune_unit tombstones edges before prune_conn")
+        return PruneFusionPlan(
+            False, "not built: prune_unit tombstones edges before prune_conn"
+        )
     fc, fu = net.forward.halves()
     n = static.num_units
     units = {s.name: _sds((n,), np.dtype(s.dtype)) for s in static.unit_fields}
@@ -266,7 +279,7 @@ def plan_prune_fusion[GS](
         pred_args = (units, conns0, scalar_i, g)
         closed = jax.make_jaxpr(predicate)(*pred_args)
         if closed.out_avals[0].shape != ():
-            return PruneFusionPlan(False, "predicate is not a scalar")
+            return PruneFusionPlan(False, "cannot fuse: predicate is not a scalar")
         live = _live_invars(closed.jaxpr, [True])
         reads = {
             ("unit" if pos == 0 else "conn", key)
@@ -329,7 +342,7 @@ def plan_prune_fusion[GS](
         clash = sorted(name for _, name in reads & between)
         if clash:
             return PruneFusionPlan(
-                False, f"a phase between forward and prune writes {clash}"
+                False, f"cannot fuse: a phase between forward and prune writes {clash}"
             )
 
         forwarded = tuple(
@@ -354,17 +367,20 @@ def plan_prune_fusion[GS](
                     if pos == 3:
                         return PruneFusionPlan(
                             False,
-                            f"predicate reads {name!r}, which the forward computes "
-                            "from its accumulator",
+                            f"cannot fuse: predicate reads {name!r}, which the "
+                            "forward computes from its accumulator",
                         )
                     if pos == 0 and key in fwd_writes:
                         return PruneFusionPlan(
                             False,
-                            f"predicate reads {name!r}, which the forward computes "
-                            f"from {key!r}, itself written by the forward",
+                            f"cannot fuse: predicate reads {name!r}, which the "
+                            f"forward computes from {key!r}, itself written by the "
+                            "forward",
                         )
     except Exception as exc:  # noqa: BLE001 - any trace failure: not provably safe
-        return PruneFusionPlan(False, f"could not trace the policies: {exc!r}")
+        return PruneFusionPlan(
+            False, f"cannot fuse: could not trace the policies: {exc!r}"
+        )
 
     if engine not in ("auto", "triton", "xla"):
         raise ValueError(f"plan_prune_fusion: unknown engine {engine!r}")

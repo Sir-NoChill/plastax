@@ -334,6 +334,21 @@ def test_pruning_in_a_dense_layer_is_refused_until_masking() -> None:
     )
 
 
+def test_a_dense_layer_beside_pruning_runs_unfused_and_says_it_is_not_built() -> None:
+    # Fusing the prune into the forward beside a dense layer would compute the
+    # same; the fused forward does not send dense blocks yet. Asked for, it is
+    # not refused: the step runs two passes and its record says why.
+    prune = px.policies.Prune(conn=Heavy())
+    net = chain((4,), Dense(3, prune=prune), Dense(2, hint=DENSE))
+    static, state = net.build(KEY)
+    step = px.make_step(net, static, fuse_prune="xla")
+    step(state, px.StepInputs(inputs=jnp.asarray(sample((4,))), targets=None))
+
+    plan = step.prune_fusion.plan  # type: ignore[attr-defined]
+    assert not plan.fused
+    assert plan.reason.startswith("not built:")
+
+
 def test_a_capacity_on_a_dense_layer_is_refused() -> None:
     net = chain((4,), Dense(3, bias=False, hint=DENSE, capacity=40))
 

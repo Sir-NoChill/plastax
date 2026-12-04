@@ -81,18 +81,15 @@ class TanhGrad(px.policies.BackwardUnitPolicy):
 class GradientStep(px.policies.UpdateConnPolicy):
     """A plain gradient step on each weight."""
 
-    def incoming(
+    def contribution(
         self, u: Any, dst: Any, src: Any, c: Any, cid: Any, g: Any
-    ) -> px.ConnWrite:
-        """Step the weight against its gradient."""
-        step = LR * u[GRAD, dst] * u[px.ACTIVATION, src]
-        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid] - step))
+    ) -> jax.Array:
+        """The weight's gradient."""
+        return u[GRAD, dst] * u[px.ACTIVATION, src]
 
-    def outgoing(
-        self, u: Any, src: Any, dst: Any, c: Any, cid: Any, g: Any
-    ) -> px.ConnWrite:
-        """Write nothing."""
-        return px.ConnWrite.of()
+    def step(self, c: Any, cid: Any, g: Any, total: jax.Array) -> px.ConnWrite:
+        """Step the weight against its gradient."""
+        return px.ConnWrite.of((px.WEIGHT, c[px.WEIGHT, cid] - LR * total))
 
 
 class SquaredError(px.policies.LossPolicy):

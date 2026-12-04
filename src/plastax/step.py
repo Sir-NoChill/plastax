@@ -381,18 +381,12 @@ def _scheme_a_specs(static: NetworkStatic) -> tuple[Any, Any]:
         {spec.name: conn for spec in static.conn_fields}
         for _ in static.level_capacities
     )
+    # Every field but the connection arenas is replicated, a field added to
+    # the state included: the store of shared weights is read by every shard,
+    # and a sharded network has no dense blocks.
+    replicated = {field.name: repl for field in dataclasses.fields(NetworkState)}
     state_spec: Any = _spec(
-        NetworkState,
-        units=units_spec,
-        conns=conns_spec,
-        globals_=repl,
-        needs_resort=repl,
-        step=repl,
-        grown=repl,
-        overflow=repl,
-        units_added=repl,
-        unit_overflow=repl,
-        tail_start=repl,
+        NetworkState, **{**replicated, "units": units_spec, "conns": conns_spec}
     )
     return repl, state_spec
 

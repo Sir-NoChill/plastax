@@ -26,7 +26,7 @@ from jaxtyping import Array
 
 from plastax._types import ACTIVATION, DEAD, FROM_ID, TO_ID, ConnIdx, UnitField
 from plastax.state import Columns, DenseBlock, UnitRun, UnitRuns
-from plastax.views import ConnView
+from plastax.views import OwnRowConnView
 
 
 def _varies(block: DenseBlock, shape: tuple[int, ...]) -> str:
@@ -701,8 +701,8 @@ def step(
         The block's arrays, with what `step` wrote. `step` reads the arrays as
         they were given: no weight sees another's write.
 
-    Each weight is handed its own values of the block's arrays (`ConnView`,
-    `_own`), so a policy that reads only its own weight's fields, as every
+    Each weight is handed its own values of the block's arrays
+    (`OwnRowConnView`), so a policy that reads only its own weight's fields, as every
     optimizer does, is compiled as an elementwise map and its write is made in
     place. Without that the step copies every array it writes.
     """
@@ -712,7 +712,7 @@ def step(
 
     def one(k: Array, own: Columns, of_weight: Any) -> dict[str, Array]:
         cid = ConnIdx(k)
-        view = ConnView(columns, _own=(cid, own))
+        view = OwnRowConnView(columns, _index=cid, _row=own)
         return dict(policy.step(view, cid, g, of_weight).fields)
 
     flat = jax.tree.map(

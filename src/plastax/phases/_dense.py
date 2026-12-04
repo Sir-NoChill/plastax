@@ -32,7 +32,7 @@ from plastax.state import (
 from plastax.sweep import (
     identity_accumulator,
 )
-from plastax.views import UnitView
+from plastax.views import OwnRowUnitView, UnitView
 
 if TYPE_CHECKING:
     pass
@@ -276,7 +276,7 @@ def _dense_pass(
                 whole: _Joined = whole,
             ) -> dict[str, jax.Array]:
                 idx = UnitIdx(i)
-                view = UnitView(whole, _own=(idx, mine))
+                view = OwnRowUnitView(whole, _index=idx, _row=mine)
                 return dict(policy.apply(view, idx, g, acc_i).fields)
 
             ids = jnp.arange(runs.bounds[k], runs.bounds[k + 1])
@@ -507,7 +507,7 @@ def _dense_loss(
             parts[seed_name] = dense.split(column, runs)
             return value
         own = {name: parts[name][place] for name in names}
-        view = UnitView(whole, _own=(output_ids, own))
+        view = OwnRowUnitView(whole, _index=output_ids, _row=own)
         value, seed = loss.calculate_loss(view, output_ids, targets, g)
         held = parts[seed_name]
         parts[seed_name] = (

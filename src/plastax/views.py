@@ -59,17 +59,9 @@ A Python number takes the field's dtype, where it converts without changing kind
 
 @dataclasses.dataclass(frozen=True)
 class UnitView:
-    """A typed read view over the unit SOA columns.
-
-    A view may also be given one unit's own row (`_own`), as a `ConnView` may:
-    the index it is called with, and that unit's value of some fields. A read
-    of one of those fields at that very index returns the value, and any other
-    read goes to the columns. The index may be several units (the ids `gather`
-    is called with), with a value for each.
-    """
+    """A typed read view over the unit SOA columns."""
 
     _cols: Columns
-    _own: tuple[Any, Columns] | None = None
 
     def __getitem__(self, key: tuple[UnitField[DT], UnitIdx]) -> Shaped[Array, ""]:
         """Return the scalar value for a field at a unit index.
@@ -82,8 +74,6 @@ class UnitView:
         """
         spec, idx = key
         _require(UnitField, spec, "A unit view")
-        if self._own is not None and idx is self._own[0] and spec.name in self._own[1]:
-            return self._own[1][spec.name]
         return self._cols[spec.name][idx]
 
     def gather(
@@ -102,9 +92,60 @@ class UnitView:
             The field's values at `ids`.
         """
         _require(UnitField, spec, "A unit view")
-        if self._own is not None and ids is self._own[0] and spec.name in self._own[1]:
-            return self._own[1][spec.name]
         return self._cols[spec.name][ids]
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class OwnRowUnitView(UnitView):
+    """A unit view also handed one unit's own row: what the dense passes give.
+
+    The view holds the index a policy is called with and that unit's values of
+    some fields. A read of one of those fields at that very index returns the
+    value, and any other read goes to the columns, so the result is the same
+    as `UnitView`'s. The index may be several units (the ids `gather` is called
+    with), with a value for each. The index is matched by identity: any other
+    index, one computed from it included, is read from the column.
+
+    `_index` is the index the policy is called with, and `_row` the unit's own
+    values by field name.
+    """
+
+    _index: Any
+    _row: Columns
+
+    def __getitem__(self, key: tuple[UnitField[DT], UnitIdx]) -> Shaped[Array, ""]:
+        """Return the scalar value for a field at a unit index.
+
+        Args:
+            key: Unit field and unit index to look up.
+
+        Returns:
+            The unit's own value when the index is the view's and the field is
+            in its row; otherwise the column's value at the index.
+        """
+        spec, idx = key
+        _require(UnitField, spec, "A unit view")
+        if idx is self._index and spec.name in self._row:
+            return self._row[spec.name]
+        return super().__getitem__(key)
+
+    def gather(
+        self, spec: UnitField[DT], ids: Int32[Array, " n"]
+    ) -> Shaped[Array, " n"]:
+        """Return a field's values at several units, in the order of `ids`.
+
+        Args:
+            spec: Unit field to read.
+            ids: Unit indices to read, any order.
+
+        Returns:
+            The units' own values when `ids` is the view's index and the field
+            is in its row; otherwise the column's values at `ids`.
+        """
+        _require(UnitField, spec, "A unit view")
+        if ids is self._index and spec.name in self._row:
+            return self._row[spec.name]
+        return super().gather(spec, ids)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -116,21 +157,10 @@ class ConnView:
     shared weight reads the weight's value, the same through every use, and a
     connection with a weight of its own reads its own. The choice is made for
     each connection, so any connection of the bucket may be read.
-
-    A view may also be given one connection's own row (`_own`): the index it
-    is called with, and that connection's value of some fields. A read of one
-    of those fields at that very index returns the value, with no indexing of
-    the column. The result is the same as the indexed read, and what is
-    compiled differs: a map over connections that hands each its own values
-    reads the column elementwise, where `column[k]` under `jax.vmap` is a
-    gather, and XLA does not write a donated column in place through a gather
-    (it adds a copy of the column). The index is matched by identity, so any
-    other index, one computed from it included, is read from the column.
     """
 
     _cols: Columns
     _shared: Columns | None = None
-    _own: tuple[ConnIdx, Columns] | None = None
 
     def __getitem__(self, key: tuple[ConnField[DT], ConnIdx]) -> Shaped[Array, ""]:
         """Return the scalar value for a field at a connection index.
@@ -143,8 +173,6 @@ class ConnView:
         """
         spec, idx = key
         _require(ConnField, spec, "A connection view")
-        if self._own is not None and idx is self._own[0] and spec.name in self._own[1]:
-            return self._own[1][spec.name]
         own = self._cols[spec.name][idx]
         if self._shared is None or spec.name not in self._shared:
             return own
@@ -154,6 +182,44 @@ class ConnView:
         index = self._cols[WEIGHT_INDEX.name][idx]
         through = held.at[index].get(mode="fill", fill_value=0)
         return jnp.where(index < held.shape[0], through, own)
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class OwnRowConnView(ConnView):
+    """A connection view also handed one connection's own row.
+
+    What a dense block's update gives each weight's `step` (`dense.step`). A
+    read of one of the row's fields at the view's own index returns the value
+    with no indexing of the column, and any other read goes to the columns.
+    The result is the same as `ConnView`'s, and what is compiled differs: a map
+    over connections that hands each its own values reads the column
+    elementwise, where `column[k]` under `jax.vmap` is a gather, and XLA does
+    not write a donated column in place through a gather (it adds a copy of
+    the column). The index is matched by identity, so any other index, one
+    computed from it included, is read from the column.
+
+    `_index` is the index the policy is called with, and `_row` the
+    connection's own values by field name.
+    """
+
+    _index: ConnIdx
+    _row: Columns
+
+    def __getitem__(self, key: tuple[ConnField[DT], ConnIdx]) -> Shaped[Array, ""]:
+        """Return the scalar value for a field at a connection index.
+
+        Args:
+            key: Connection field and connection index to look up.
+
+        Returns:
+            The connection's own value when the index is the view's and the
+            field is in its row; otherwise what `ConnView` reads.
+        """
+        spec, idx = key
+        _require(ConnField, spec, "A connection view")
+        if idx is self._index and spec.name in self._row:
+            return self._row[spec.name]
+        return super().__getitem__(key)
 
 
 type Population = UnitRun | tuple[int, ...]

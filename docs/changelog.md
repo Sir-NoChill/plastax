@@ -73,6 +73,12 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
   or none (`-`), and a `Dense` with a bias no longer counts as differing from
   a network that grows.
 
+- `plastax.phases` is a package. It exports `build_phases`, `build_batched_phases`,
+  `BatchedPhases`, `Phase` and `StepInputs`; the phases are built in private modules
+  beside it (`_walk`, `_dense`, `_update`, `_phases`, `_prune_fusion`, `_claim`,
+  `_candidates`, `_select`, `_add_conn`), which code that reached into `plastax.phases`
+  for anything else now imports from. Nothing exported from `plastax` changes.
+
 ### Added
 
 - `px.layers.MaxPool(window, stride=None, padding="valid", grad=, hint=,
@@ -430,6 +436,11 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
   level 0 when an acyclic edge feeds them, as `recompute_levels` does; a
   cycle through an input still raises.
 
+- A step under Scheme-A sharding fails no longer. Its `shard_map` was given a spec for
+  each field of the state, listed by hand, and lacked the store of shared weights and
+  the dense blocks' arrays added in this release; the spec is now built from the
+  state's fields.
+
 ### Performance
 
 - Growth on the GPU sorts the total candidate order with three stable
@@ -443,6 +454,14 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
   dead mask twice: a global proposer's growth call takes 2.3x less on CPU.
 - `growth_bench.py` warms up for 20 calls before timing (the GPU floor was
   overstated by up to 0.3 ms) and records the calls warmed up.
+
+- A network whose every layer is hinted `px.Format.DENSE` runs its forward pass, loss
+  and backward pass on one array for each run of consecutive units, and joins its unit
+  columns once, at the end of the step; a dense block's update writes its weights in
+  place; a bias is added without reading its constant unit. On a GPU, the step of a
+  784-512-512-10 MLP takes 1.11 to 1.45 times as long as plain JAX's (1.35 to 2.10
+  before), over hidden widths 256 to 1024 and batches 32 to 512, measured before the
+  bias change, which takes off a further 1 to 4%.
 
 ## [0.1.0rc2] - 2026-10-01
 

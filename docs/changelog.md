@@ -81,6 +81,15 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 
 ### Added
 
+- A layer hinted `px.Format.DENSE` may be pruned and grown. A dense layer in which
+  every connection has its own weight, given `prune=` (or inheriting the network's)
+  or `grow=` with a `"per_layer"` rule that proposes, is masked: an array `dead` of
+  the weights' shape is kept beside them, pruning sets it, growth clears it at the
+  pair's one place, every product reads the weights through it, and a dead weight
+  keeps its value and is not stepped. Such a layer was refused when the network was
+  built. Still refused: a dense layer that shares its weights, a growth rule that
+  scores, and a sparse start (`where=`).
+
 - `px.layers.MaxPool(window, stride=None, padding="valid", grad=, hint=,
   forward=, backward=)`: max pooling over the spatial axes of a handle of shape
   `spatial + (channels,)`, each channel apart. `stride=None` is the window, and

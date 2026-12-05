@@ -832,7 +832,8 @@ around the one-level rule later: a wrapper that gives several layers one growth 
 
 Not run yet, and refused when the network is built:
 
-- Growth in a layer that shares weights or is hinted `DENSE`.
+- Growth in a layer that shares weights. In a layer hinted `DENSE`: growth by a rule that
+  scores (a rule that proposes runs, below).
 - The per-unit, per-connection and global proposers on a layer. They are for the network's
   own rule, and a `"per_layer"` rule is refused as the network's.
 
@@ -866,8 +867,39 @@ each field its update's `step` writes is a further array of the same shape besid
 `torch.nn.Linear.weight` and an optimizer's state for it are. They are not part of the store
 that shared weights of layers on rows use.
 
-Until masking is built, a dense layer is refused, by name, when the network is built: a
-pruning or growth policy of its own, and unit pruning or addition in its units.
+**Masking** (built 2026-12-05 for a layer in which every connection has its own weight). A
+dense layer with a pruning policy, its own or the one it inherits from the network, or
+with a growth rule, is masked: beside its weights it has an array `dead` of the same shape.
+The layer is written as it is on rows, with `prune=` and `grow=`, and only the hint differs.
+
+- Pruning calls the predicate once for each weight and marks the weight dead. A dead weight
+  is read as 0 by every product, so its connection is left out of the forward pass, the
+  backward pass and the update's totals. It keeps the value it had, and the update does not
+  step it or its other fields.
+- Growth is a `"per_layer"` rule that proposes. A pair of the layer's units has one place
+  among its weights, and a place is grown only if it is dead: `dead` is cleared there, and
+  the weight has `init`'s values and the default of every other field, as on rows. The value
+  it held while dead is replaced. **Open:** whether a rule may grow a weight back with the
+  value it held.
+- A layer that starts with every pair never holds more connections than it started with.
+- What a masked layer grows is counted in the state's `grown`.
+
+Two things differ from the same layer on rows, and a user is to be told both:
+
+- A dense layer cannot hold two connections between the same two units, so a rule's
+  `dedupe_live` and `dedupe_step` change nothing there. On rows a rule that says neither
+  can create duplicates.
+- A connection's index (`cid`) is its slot on rows and its place among the weights in a
+  dense layer. A policy that draws random numbers by `cid` draws different numbers in the
+  two formats.
+
+A masked layer keeps every weight and every field of its update at the layer's full shape:
+masking does not reduce memory. A layer that is to shrink stays on rows.
+
+Still refused in a dense layer, by name, when the network is built: pruning or growth in a
+layer that shares its weights (a convolution included); a growth rule that scores; growth
+between ends that are not consecutive units; a capacity that is a number; `where=`, so a
+masked layer starts with every pair; and unit pruning or addition in its units.
 
 Also refused beside a dense layer, until each is built: connection growth or unit addition
 of the network's own, which re-levels the units (a dense block's connections are not seen

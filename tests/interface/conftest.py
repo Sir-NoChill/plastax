@@ -25,6 +25,12 @@ SMOKE: dict[str, tuple[str, ...]] = {
         "test_dense_record.py",
         "test_hints.py",
     ),
+    "dense-masking": (
+        "test_dense_masking.py",
+        "test_deepr_hybrid.py",
+        "test_dense_format.py",
+        "test_dense_walk.py",
+    ),
     "shared-weights": (
         "test_shared_weights.py",
         "test_shared_weight_pruning.py",

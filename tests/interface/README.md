@@ -63,6 +63,7 @@ uv run pytest tests/interface -q -n 8                        # all of them, at t
 | `test_losses_and_outputs.py` | loss groups, outputs, custom losses |
 | `test_initial_values.py` | layer initializers, policy-set `init` |
 | `test_connection_pruning.py` | pruning, its place in the step, masking in dense layers |
+| `test_dense_masking.py` | pruning and growth in a layer hinted `DENSE`, against the same layer on rows |
 | `test_connection_growth.py` | growth confined to a layer, network-level growth, capacity |
 | `test_unit_lifecycle.py` | creating and removing units, `ReduceAll` |
 | `test_running.py` | evaluation modes, propagation modes, formats |

@@ -124,6 +124,42 @@ class DenseUpdate:
 
 
 @dataclass(frozen=True)
+class DensePrune:
+    """One dense block's pruning.
+
+    Attributes:
+        block: The block, an index into `NetworkStatic.dense`. It is masked
+            (`DenseBlock.masked`).
+        policy: Its `PruneConnPolicy`.
+    """
+
+    block: int
+    policy: Any
+
+
+@dataclass(frozen=True)
+class DenseGrow:
+    """One dense block's connection growth.
+
+    Attributes:
+        block: The block, an index into `NetworkStatic.dense`. It is masked
+            (`DenseBlock.masked`).
+        policy: The layer's growth rule.
+        path: The layer's path, for the rule's random stream, as
+            `GrowScope.path`.
+        sources: The units a connection it grows may start from, as
+            `GrowScope.sources`.
+        destinations: The units one may end at.
+    """
+
+    block: int
+    policy: Any
+    path: tuple[str, ...]
+    sources: UnitRun | tuple[int, ...]
+    destinations: UnitRun | tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class Pass:
     """The forward or the backward pass of a network, policy by policy.
 
@@ -223,6 +259,12 @@ class Scopes:
         grow_conn: The connection growth of each layer that was given a rule of
             its own, in the order of the build record. Empty for a network no
             layer of which grows; the network's own rule is not a scope.
+        prune_dense: The pruning of each block that is run as a tensor product
+            and has one: its weights are masked (`DenseBlock.masked`). Such a
+            block has no slots, so it is in no run of `prune_conn`.
+        grow_dense: The growth of each block that is run as a tensor product
+            and was given a rule: it grows by clearing its mask. Such a block
+            has no run of slots, so it is not in `grow_conn`.
     """
 
     forward: Pass
@@ -233,6 +275,8 @@ class Scopes:
     prune_conn: tuple[ConnScope, ...]
     update_dense: tuple[DenseUpdate, ...] = ()
     grow_conn: tuple[GrowScope, ...] = ()
+    prune_dense: tuple[DensePrune, ...] = ()
+    grow_dense: tuple[DenseGrow, ...] = ()
 
     @property
     def whole(self) -> bool:
@@ -584,6 +628,8 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
         found: list[GrowScope] = []
         in_store = store_spans(record)
         for k, block in growing(record):
+            if is_dense[k]:
+                continue  # It has no slots: `grow_dense`.
             runs = layout.conn_runs[k]
             if len(runs) != 1:
                 raise BuildError(
@@ -619,4 +665,20 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
             if is_dense[k] and cell is not None
         ),
         grow_conn=growth(),
+        prune_dense=tuple(
+            DensePrune(sum(is_dense[:k]), cell)
+            for k, cell in enumerate(conn_cells("prune")[1])
+            if is_dense[k] and cell is not None
+        ),
+        grow_dense=tuple(
+            DenseGrow(
+                sum(is_dense[:k]),
+                block.policies.grow,
+                block.path,
+                population(ends(block)[0]),
+                population(ends(block)[1]),
+            )
+            for k, block in growing(record)
+            if is_dense[k]
+        ),
     )

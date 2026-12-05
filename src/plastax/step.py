@@ -19,6 +19,7 @@ from jax.sharding import PartitionSpec
 from jaxtyping import Array, Bool, Float
 
 from plastax import dense
+from plastax._globals import stepped
 from plastax._types import ACTIVATION, Propagation
 from plastax.distributed import refuse_sharded_layers, scheme_a_mesh
 from plastax.network import Network
@@ -75,6 +76,20 @@ StepFn = Callable[[NetworkState[GS], StepInputs], StepResult[GS]]
 GrowthRetryFn = Callable[
     [NetworkState[GS], GrowthRemainder], tuple[NetworkState[GS], GrowthRemainder]
 ]
+
+
+def _completed[GS](state: NetworkState[GS]) -> NetworkState[GS]:
+    """A state with one more step completed.
+
+    Args:
+        state: The state after a step's phases, which saw the old count.
+
+    Returns:
+        The state with `step` one higher, and the same count in its global
+        state when that is one the framework keeps a count in (`@px.globals`).
+    """
+    done = state.step + 1
+    return dataclasses.replace(state, step=done, globals_=stepped(state.globals_, done))
 
 
 def make_step[GS](
@@ -528,7 +543,7 @@ def _batched_step(
         for phase in phases.structural:
             state, _ = phase(state, inputs)
         # One batched step = one framework step (phases saw the old value).
-        state = dataclasses.replace(state, step=state.step + 1)
+        state = _completed(state)
         return StepResult(
             state=state,
             overflow=overflow_sink[0],
@@ -715,7 +730,7 @@ def _cached_make_step(
                 )
 
         # Completed-steps counter: phases above saw the pre-increment value.
-        state = dataclasses.replace(state, step=state.step + 1)
+        state = _completed(state)
         return StepResult(
             state=state,
             overflow=overflow_sink[0],

@@ -85,7 +85,9 @@ def _grow_dense[GS](
     or not the rule says `dedupe_live`. Two candidates for one pair are one
     place too, so the lower-scored is always dropped. The rest are selected as
     the rule says, and each has `init`'s values and the default of every other
-    field written at its place.
+    field written at its place. A block that started with some pairs left out
+    (`DenseBlock.capacity`) grows no more than brings it back to the number it
+    started with; the rest are dropped, as a full layer on rows drops them.
 
     Args:
         scope: The layer's rule, its block and its two ends.
@@ -147,6 +149,13 @@ def _grow_dense[GS](
     if cap is not None:
         rank = jnp.cumsum(growable.astype(jnp.int32)) - 1
         growable = growable & (rank < jnp.int32(cap))
+    if block.capacity is not None:
+        # A block that started sparse holds no more than it started with: as
+        # many are grown, in selection order, as it is short of that. What a
+        # layer on rows does by having that many slots.
+        room = jnp.int32(block.capacity) - jnp.sum(~arrays[DEAD.name], dtype=jnp.int32)
+        rank = jnp.cumsum(growable.astype(jnp.int32)) - 1
+        growable = growable & (rank < room)
 
     def init_one(s: jax.Array, d: jax.Array) -> dict[str, jax.Array]:
         return dict(rule.init(u_view, UnitIdx(s), UnitIdx(d), g).fields)

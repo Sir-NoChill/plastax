@@ -313,7 +313,7 @@ class CreateConnections(Module):
                 `weight_shape` is not a tuple of non-negative integers, `where`
                 is not an array of booleans, `where` leaves a shared weight
                 with no connection, or `where` is given to a layer hinted
-                `plastax.Format.DENSE`.
+                `plastax.Format.DENSE` that shares its weights.
             ShapeError: If the two handles do not broadcast against each other,
                 or `weight_shape` or `where` does not broadcast to their shape.
             ValueError: If the same source and destination are paired twice.
@@ -351,11 +351,18 @@ class CreateConnections(Module):
                     f"`where` of shape {mask.shape} does not broadcast to the "
                     f"handles' shape {shape}"
                 ) from None
-            if self.hint.format is Format.DENSE and native is None:
+            if (
+                self.hint.format is Format.DENSE
+                and native is None
+                and weight_shape is not None
+            ):
+                # A layer with a weight for every pair starts with the pairs
+                # left out dead in its mask. A mask of shared weights leaves
+                # out a weight, not one use of it.
                 raise BuildError(
-                    "a layer hinted px.Format.DENSE is run as one tensor product "
-                    "over every pair of its handles, so it cannot leave pairs out "
-                    "with `where`; leave the hint out"
+                    "a layer hinted px.Format.DENSE that shares its weights is "
+                    "run as one tensor product over every pair of its handles, "
+                    "so it cannot leave pairs out with `where`; leave the hint out"
                 )
             place = np.flatnonzero(kept)
             sources, destinations = sources[place], destinations[place]

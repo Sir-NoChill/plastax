@@ -129,6 +129,9 @@ def test_a_shared_weight_left_with_no_connection_is_refused() -> None:
     )
 
 
-def test_a_layer_run_as_a_tensor_product_cannot_leave_pairs_out() -> None:
+def test_a_tensor_product_that_shares_its_weights_cannot_leave_pairs_out() -> None:
+    # One with a weight for every pair can: the pairs left out are dead in its
+    # mask (`test_dense_masking.py`).
     with pytest.raises(BuildError, match="cannot leave pairs out"):
-        traced(layer={"hint": px.Hint(format=px.Format.DENSE)})
+        traced(layer={"hint": px.Hint(format=px.Format.DENSE)}, weight_shape=(1, N_IN))
+    assert traced(layer={"hint": px.Hint(format=px.Format.DENSE)}).place is not None

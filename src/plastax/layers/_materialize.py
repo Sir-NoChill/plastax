@@ -789,6 +789,53 @@ def _dense_block(
     )
 
 
+def _starts_sparse(block: ConnBlock) -> bool:
+    """Whether a dense block was written with some of its pairs left out.
+
+    Only a block with a weight for every pair can be: `where=` on a dense
+    block that shares its weights is refused where it is written. A
+    convolution or a pooling records the places of its taps too, and those
+    are not pairs left out.
+    """
+    return (
+        block.place is not None and block.native is None and block.weight_shape is None
+    )
+
+
+def _dense_arrays(
+    described: DenseBlock, block: ConnBlock, values: np.ndarray
+) -> dict[str, Any]:
+    """Give a dense block its weights and, when it is masked, its `dead`.
+
+    Args:
+        described: The block as the step runs it.
+        block: The same block in the record.
+        values: Its drawn weights: one for each connection it starts with, or
+            for a block that shares weights one for each weight.
+
+    Returns:
+        The weights in the block's `weight_shape`, and for a masked block
+        `dead`. A pair left out with `where` is dead and its weight is 0; every
+        other weight is alive.
+    """
+    shape = described.weight_shape
+    size = int(np.prod(shape, dtype=np.int64))
+    dead = np.zeros(size, np.bool_)
+    if _starts_sparse(block):
+        assert block.place is not None
+        whole = np.zeros(size, np.float32)
+        whole[block.place] = values
+        dead[:] = True
+        dead[block.place] = False
+        values = whole
+    arrays: dict[str, Any] = {
+        WEIGHT.name: jnp.asarray(values.reshape(shape), WEIGHT.dtype)
+    }
+    if described.masked:
+        arrays[DEAD.name] = jnp.asarray(dead.reshape(shape))
+    return arrays
+
+
 def _kept_constants(record: Record, propagation: Propagation) -> np.ndarray | None:
     """The value of every constant unit, where a step may rely on it.
 
@@ -1027,26 +1074,24 @@ def materialize[GS](
             dense=tuple(
                 dataclasses.replace(
                     described,
-                    masked=policies.prune is not None or policies.grow is not None,
+                    # A pair left out with `where` is a dead weight.
+                    masked=policies.prune is not None
+                    or policies.grow is not None
+                    or _starts_sparse(block),
+                    capacity=int(block.src.size) if _starts_sparse(block) else None,
                 )
-                for described, policies in zip(static.dense, of_dense, strict=True)
+                for described, policies, block in zip(
+                    static.dense, of_dense, unstored, strict=True
+                )
             ),
         )
         state = dataclasses.replace(
             state,
             dense=tuple(
-                {
-                    WEIGHT.name: jnp.asarray(
-                        values.reshape(described.weight_shape), WEIGHT.dtype
-                    ),
-                    **(
-                        {DEAD.name: jnp.zeros(described.weight_shape, jnp.bool_)}
-                        if described.masked
-                        else {}
-                    ),
-                }
-                for described, values in zip(
+                _dense_arrays(described, block, values)
+                for described, block, values in zip(
                     static.dense,
+                    unstored,
                     (v for v, d in zip(drawn, dense, strict=True) if d),
                     strict=True,
                 )

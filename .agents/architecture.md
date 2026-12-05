@@ -233,7 +233,8 @@ built in private modules beside it. `_phases.py` holds the per-phase builders;
 `_walk.py` the level walk over connection rows and whole unit columns (dense
 blocks in a network with rows send there too); `dense/_passes.py` what is specific
 to dense blocks (their update, and the passes of a network with no rows on unit
-columns held by their runs); `_update.py` the connection update on rows;
+columns held by their runs); `dense/_structure.py` the pruning and the growth
+of a dense block, by a mask of its weights; `_update.py` the connection update on rows;
 `_prune_fusion.py` pruning fused into the forward pass; `_claim.py`,
 `_candidates.py`, `_select.py` and `_add_conn.py` connection growth;
 `_scopes.py` and `_product.py` what they share. A batched step's passes run

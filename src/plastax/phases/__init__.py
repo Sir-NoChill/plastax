@@ -49,6 +49,10 @@ from plastax.phases.dense._passes import (
     runs_dense_backward,
     runs_dense_forward,
 )
+from plastax.phases.dense._structure import (
+    build_grow_dense_phase,
+    build_prune_dense_phase,
+)
 from plastax.state import Columns, NetworkState, NetworkStatic
 
 __all__ = [
@@ -143,6 +147,8 @@ def build_phases[GS](
             if fused
             else build_prune_conn_phase(net, static)
         )
+    if scopes.prune_dense:
+        phases.append(build_prune_dense_phase(net, static))
     if net.resolved().grow_unit is not None:
         phases.append(build_add_unit_phase(net, static))
     if scopes.grow_conn:
@@ -150,6 +156,8 @@ def build_phases[GS](
         from plastax.layer_growth import build_layer_growth_phase
 
         phases.append(build_layer_growth_phase(net, static))
+    if scopes.grow_dense:
+        phases.append(build_grow_dense_phase(net, static))
     if net.resolved().grow_conn is not None:
         # build_add_conn_phase folds the interval into its own trigger gate.
         phases.append(
@@ -262,6 +270,8 @@ def build_batched_phases[GS](
         structural.append(build_prune_unit_phase(net, static))
     if scopes.prune_conn:
         structural.append(build_prune_conn_phase(net, static))
+    if scopes.prune_dense:
+        structural.append(build_prune_dense_phase(net, static))
     if net.resolved().grow_unit is not None:
         structural.append(build_add_unit_phase(net, static))
     if scopes.grow_conn:
@@ -269,6 +279,8 @@ def build_batched_phases[GS](
         from plastax.layer_growth import build_layer_growth_phase
 
         structural.append(build_layer_growth_phase(net, static))
+    if scopes.grow_dense:
+        structural.append(build_grow_dense_phase(net, static))
     if net.resolved().grow_conn is not None:
         structural.append(
             build_add_conn_phase(

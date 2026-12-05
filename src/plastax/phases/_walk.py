@@ -22,7 +22,6 @@ from plastax._types import (
     FROM_ID,
     LEVEL,
     TO_ID,
-    WEIGHT,
     ConnField,
     UnitField,
 )
@@ -296,7 +295,7 @@ class _Walk:
             if block.pool is not None:
                 accs[into] = self._send_pool(units, block, field, accs[into])
                 continue
-            w = arrays[place][WEIGHT.name]
+            w = dense.weights(block, arrays[place])
             if self.backward:
                 g = dense.read(units[field.name], block.dst, block.dst_shape)
                 sent, end = dense.product_transpose(block, w, g), block.src

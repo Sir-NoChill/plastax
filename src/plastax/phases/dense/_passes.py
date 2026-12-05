@@ -17,7 +17,6 @@ from jaxtyping import Array, Float
 from plastax import dense
 from plastax._types import (
     ACTIVATION,
-    WEIGHT,
     UnitField,
     UnitIdx,
 )
@@ -309,7 +308,7 @@ def _dense_pass(
                     pooled = dense.pool(block, x)
                     accs[into] = dense.max_part(accs[into], runs, dst, pooled)
                 else:
-                    sent = dense.product(block, arrays[place][WEIGHT.name], x)
+                    sent = dense.product(block, dense.weights(block, arrays[place]), x)
                     accs[into] = dense.add_part(accs[into], runs, dst, sent)
                 continue
             got = dense.read_part(parts[field.name], runs, dst, block.dst_shape)
@@ -319,7 +318,9 @@ def _dense_pass(
                 y = dense.read_part(held, runs, dst, block.dst_shape)
                 sent = dense.pool_transpose(block, x, y, got)
             else:
-                sent = dense.product_transpose(block, arrays[place][WEIGHT.name], got)
+                sent = dense.product_transpose(
+                    block, dense.weights(block, arrays[place]), got
+                )
             accs[into] = dense.add_part(accs[into], runs, src, sent)
 
     def run(parts: _Split, arrays: tuple[Columns, ...], g: Any) -> None:

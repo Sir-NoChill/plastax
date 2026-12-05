@@ -21,6 +21,7 @@ from plastax.layers._primitives import CreateConnections, CreateUnits
 from plastax.layers._record import ConnBlock, Native, Record, UnitBlock, trace
 from plastax.layers._resolve import Override, PolicyTable, resolve
 from plastax.layers._units import ShapeError, Units
+from plastax.layers._wiring import pairs, sparse
 
 __all__ = [
     "Add",
@@ -46,6 +47,8 @@ __all__ = [
     "check",
     "draw",
     "materialize",
+    "pairs",
     "resolve",
+    "sparse",
     "trace",
 ]

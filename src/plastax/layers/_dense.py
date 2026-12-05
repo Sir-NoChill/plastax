@@ -21,6 +21,7 @@ from plastax.layers._primitives import (
     check_hint,
 )
 from plastax.layers._units import ShapeError, Units
+from plastax.layers._wiring import Wiring
 from plastax.policies import (
     INHERIT,
     Backward,
@@ -62,6 +63,14 @@ class Dense(Module):
         init: How the weights get their first values (see `plastax.init`), or None
             for the default.
         bias_init: The same for the bias weights. None starts them at 0.
+        where: None for every source connected to every new unit. Otherwise
+            which pairs the layer starts with: an array of booleans that
+            broadcasts to `(features, n_in)`, destinations by sources, or a
+            function that is given `(features, n_in)` and returns one, as
+            `plastax.layers.sparse` and `plastax.layers.pairs` make. A pair
+            where it is False is not created. It is the `where=` of the
+            `weight` primitive, the same at every position along the leading
+            axes; the bias is not affected.
         capacity: How many connection slots `weight` is given: a number, or
             `plastax.Capacity.INITIAL` (the default) for exactly as many as it
             has connections. The bias always has exactly as many as it starts
@@ -100,6 +109,7 @@ class Dense(Module):
         bias: bool = True,
         init: Initializer | None = None,
         bias_init: Initializer | None = None,
+        where: np.ndarray | Wiring | None = None,
         capacity: int | Capacity = Capacity.INITIAL,
         hint: Hint | None = None,
         forward: Given[Forward[Any] | ForwardConnPolicy[Any, Any]] = INHERIT,
@@ -122,6 +132,7 @@ class Dense(Module):
         self.bias = bias
         self.init = init
         self.bias_init = bias_init
+        self.where = where
         self.capacity = check_capacity(type(self).__name__, capacity)
         self.hint = check_hint(type(self).__name__, hint)
         self.conn_policies, self.unit_policies = split_pairs(
@@ -183,7 +194,10 @@ class Dense(Module):
 
         Raises:
             TypeError: If `x` is not a handle.
-            ShapeError: If `x` has no axes, or its last axis has length 0.
+            ShapeError: If `x` has no axes, or its last axis has length 0, or
+                `where` does not broadcast to `(features, n_in)`.
+            BuildError: If the layer's `where` is a wiring that does not fit
+                the layer, or is not booleans.
         """
         if not isinstance(x, Units):
             raise TypeError(
@@ -209,10 +223,20 @@ class Dense(Module):
         # are the last two axes, so the leading ones share them; likewise the
         # bias's last axis.
         shared = self.shared
+        given = self.where
+        where: np.ndarray | None
+        if given is None:
+            where = None
+        elif callable(given):
+            # A wiring is asked now, when the number of sources is known.
+            where = np.asarray(given((self.features, x.shape[-1])))
+        else:
+            where = np.asarray(given)
         self.weight(
             x[..., None, :],
             y[..., :, None],
             weight_shape=(self.features, x.shape[-1]) if shared else None,
+            where=where,
         )
         if self.bias:
             self.bias_weight(

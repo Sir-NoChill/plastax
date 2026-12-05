@@ -25,9 +25,17 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array
 
-from plastax._types import ACTIVATION, DEAD, FROM_ID, TO_ID, ConnIdx, UnitField
+from plastax._types import (
+    ACTIVATION,
+    DEAD,
+    FROM_ID,
+    TO_ID,
+    WEIGHT,
+    ConnIdx,
+    UnitField,
+)
 from plastax.state import Columns, DenseBlock, UnitRun, UnitRuns
-from plastax.views import OwnRowConnView
+from plastax.views import OwnRowConnView, UnitView
 
 
 def _varies(block: DenseBlock, shape: tuple[int, ...]) -> str:
@@ -101,6 +109,29 @@ def _convolve(block: DenseBlock, w: Array, x: Array) -> Array:
         dimension_numbers=(f"N{grid}C", f"{grid}IO", f"N{grid}C"),
     )
     return out[0]
+
+
+def weights(block: DenseBlock, arrays: Columns) -> Array:
+    """Give the weights a product of a block uses.
+
+    A block that may be pruned (`DenseBlock.masked`) holds every weight it
+    started with, and which of them are dead. A dead weight is read as 0, so
+    its connection is left out of the forward product, of the backward product
+    and, since both are linear in the weights, of nothing else. Its stored
+    value is not changed.
+
+    Args:
+        block: The block.
+        arrays: Its arrays (its entry in `NetworkState.dense`).
+
+    Returns:
+        The weights, in `block.weight_shape`, with 0 where a weight is dead.
+        The stored array itself for a block that is not masked.
+    """
+    w = arrays[WEIGHT.name]
+    if not block.masked:
+        return w
+    return jnp.where(arrays[DEAD.name], jnp.zeros((), w.dtype), w)
 
 
 def product(block: DenseBlock, w: Array, x: Array) -> Array:
@@ -674,8 +705,8 @@ def conn_columns(block: DenseBlock, arrays: Columns) -> Columns:
         arrays: Its arrays (its entry in `NetworkState.dense`).
 
     Returns:
-        The columns: every array of the block, `FROM_ID`, `TO_ID`, and `DEAD`,
-        which is False throughout.
+        The columns: every array of the block, `FROM_ID`, `TO_ID`, and `DEAD`:
+        the block's own `dead` when it is masked, False throughout otherwise.
     """
     size = int(np.prod(block.weight_shape, dtype=np.int64))
     k = jnp.arange(size, dtype=jnp.int32)
@@ -687,7 +718,8 @@ def conn_columns(block: DenseBlock, arrays: Columns) -> Columns:
     else:
         columns[FROM_ID.name] = _end_ids(block, k, block.src, block.src_shape)
         columns[TO_ID.name] = _end_ids(block, k, block.dst, block.dst_shape)
-    columns[DEAD.name] = jnp.zeros((size,), jnp.bool_)
+    if DEAD.name not in arrays:
+        columns[DEAD.name] = jnp.zeros((size,), jnp.bool_)
     return columns
 
 
@@ -705,7 +737,9 @@ def step(
 
     Returns:
         The block's arrays, with what `step` wrote. `step` reads the arrays as
-        they were given: no weight sees another's write.
+        they were given: no weight sees another's write. In a masked block a
+        dead weight keeps every value it had: `step` is evaluated for it, as
+        the totals are, and what it wrote there is not kept.
 
     Each weight is handed its own values of the block's arrays
     (`OwnRowConnView`), so a policy that reads only its own weight's fields, as every
@@ -727,5 +761,136 @@ def step(
     writes = jax.vmap(one)(jnp.arange(size, dtype=jnp.int32), stored, flat)
     stepped = dict(arrays)
     for name, written in writes.items():
-        stepped[name] = written.reshape(block.weight_shape).astype(arrays[name].dtype)
+        new = written.reshape(block.weight_shape).astype(arrays[name].dtype)
+        if block.masked:
+            new = jnp.where(arrays[DEAD.name], arrays[name], new)
+        stepped[name] = new
     return stepped
+
+
+def prune(
+    block: DenseBlock, policy: Any, arrays: Columns, units: Columns, g: Any
+) -> Columns:
+    """Prune a masked block: mark dead every weight its policy's predicate holds for.
+
+    The predicate is called once for each weight, with the block read as
+    connections (`conn_columns`), as it is called for each row of a layer on
+    connection rows. A weight that is dead already stays dead whatever the
+    predicate says of it. Only `dead` is written: a pruned weight keeps its
+    value and the values of its other fields.
+
+    Args:
+        block: The block, which is masked.
+        policy: Its `PruneConnPolicy`.
+        arrays: The block's arrays.
+        units: The unit columns.
+        g: The globals.
+
+    Returns:
+        The block's arrays, with the pruned weights dead.
+    """
+    size = int(np.prod(block.weight_shape, dtype=np.int64))
+    columns = conn_columns(block, arrays)
+    stored = {name: columns[name] for name in arrays}
+    u_view = UnitView(units)
+
+    def one(k: Array, own: Columns) -> Array:
+        cid = ConnIdx(k)
+        view = OwnRowConnView(columns, _index=cid, _row=own)
+        return jnp.asarray(policy.predicate(u_view, view, cid, g), jnp.bool_)
+
+    should_die = jax.vmap(one)(jnp.arange(size, dtype=jnp.int32), stored)
+    pruned = dict(arrays)
+    pruned[DEAD.name] = arrays[DEAD.name] | should_die.reshape(block.weight_shape)
+    return pruned
+
+
+def place_of(block: DenseBlock, src: Array, dst: Array) -> tuple[Array, Array]:
+    """Find the weight of a block that joins a source to a destination.
+
+    In a block in which every connection has its own weight, a pair of units
+    has at most one connection, and so one place among the weights. It follows
+    from where the two units are in the block's ends: along each axis of the
+    block, the weight is where the end that varies along that axis is. Where
+    both ends vary along an axis, the block joins only the pairs that are at
+    the same place along it.
+
+    The inverse of the ends `conn_columns` gives each weight.
+
+    Args:
+        block: The block. Every connection has its own weight
+            (`weight_shape == shape`), and both ends are runs.
+        src: Unit ids among the block's sources.
+        dst: Unit ids among its destinations, one for each of `src`.
+
+    Returns:
+        For each pair, the place of its weight in row-major order of
+        `block.weight_shape`, and whether the block joins that pair at all.
+        The place of a pair it does not join, or of a unit outside the
+        block's ends, means nothing.
+    """
+    assert isinstance(block.src, UnitRun) and isinstance(block.dst, UnitRun)
+    rank = len(block.shape)
+
+    def along(end: UnitRun, shape: tuple[int, ...], ids: Array) -> list[Array]:
+        """A unit's index along each axis of the block; 0 where the end has 1."""
+        padded = (1,) * (rank - len(shape)) + tuple(shape)
+        size = int(np.prod(padded, dtype=np.int64))
+        rest = jnp.clip(ids - end.start, 0, max(size - 1, 0))
+        found: list[Array] = []
+        for n in reversed(padded):
+            found.append(rest % n)
+            rest = rest // n
+        return found[::-1]
+
+    at_src = along(block.src, block.src_shape, src)
+    at_dst = along(block.dst, block.dst_shape, dst)
+    of_src = (1,) * (rank - len(block.src_shape)) + tuple(block.src_shape)
+    of_dst = (1,) * (rank - len(block.dst_shape)) + tuple(block.dst_shape)
+    place = jnp.zeros_like(src)
+    joined = jnp.ones(src.shape, jnp.bool_)
+    for n, n_src, n_dst, i_src, i_dst in zip(
+        block.shape, of_src, of_dst, at_src, at_dst, strict=True
+    ):
+        if n_src != 1 and n_dst != 1:
+            joined = joined & (i_src == i_dst)
+        index = i_src if n_src != 1 else i_dst
+        place = place * n + index
+    return place.astype(jnp.int32), joined
+
+
+def grow(
+    block: DenseBlock,
+    arrays: Columns,
+    place: Array,
+    growable: Array,
+    values: Columns,
+) -> tuple[Columns, Array]:
+    """Grow weights of a masked block back: clear `dead` and write their values.
+
+    Args:
+        block: The block, which is masked.
+        arrays: The block's arrays.
+        place: The place of each candidate's weight (`place_of`).
+        growable: Which candidates are grown. No two of them have the same
+            place.
+        values: For each array of the block but `dead`, the value each
+            candidate's weight starts with: what the rule's `init` gives, or
+            the field's default. Other names are not read.
+
+    Returns:
+        The block's arrays, and how many weights were grown. A candidate that
+        is not growable is sent out of range and writes nothing: what its
+        weight held is not touched.
+    """
+    size = int(np.prod(block.weight_shape, dtype=np.int64))
+    at = jnp.where(growable, place, jnp.int32(size))
+    grown: Columns = {}
+    for name, array in arrays.items():
+        flat = array.reshape(-1)
+        if name == DEAD.name:
+            flat = flat.at[at].set(False, mode="drop")
+        else:
+            flat = flat.at[at].set(values[name].astype(array.dtype), mode="drop")
+        grown[name] = flat.reshape(block.weight_shape)
+    return grown, jnp.sum(growable, dtype=jnp.int32)

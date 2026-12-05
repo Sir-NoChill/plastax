@@ -233,6 +233,13 @@ class DenseBlock:
             step uses the value in place of reading the sources' activation
             (`plastax.dense.source_values`), as a function adds a bias
             without multiplying it by 1.
+        masked: Whether the block's connections may be pruned or grown. Such a block
+            has an array `dead` of its `weight_shape` in its entry of
+            `NetworkState.dense`: a weight that is dead there is left out of
+            every product (`plastax.dense.weights`) and is not stepped by the
+            update, and keeps the value it had until its place is grown again.
+            False for a block whose layer has no pruning and no growth, which
+            has no such array.
     """
 
     path: tuple[str, ...]
@@ -246,6 +253,7 @@ class DenseBlock:
     conv: Convolution | None = None
     pool: Pooling | None = None
     src_constant: float | None = None
+    masked: bool = False
 
 
 @jax.tree_util.register_dataclass
@@ -387,7 +395,9 @@ class NetworkState[GS]:
             connection has its own weight, which then has no such column.
         dense: for each block of `static.dense`, in order, its arrays by field
             name, each of the block's `weight_shape`: its weights under
-            `"weight"`. Empty for a network with no such block.
+            `"weight"`, and for a block that may be pruned
+            (`DenseBlock.masked`) which of them are dead under `"dead"`.
+            Empty for a network with no such block.
     """
 
     units: Columns

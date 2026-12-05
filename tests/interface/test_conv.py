@@ -437,4 +437,4 @@ def test_a_dense_convolution_is_not_pruned_yet() -> None:
 
     message = refused(conv, (5, 5, 1))
 
-    assert "pruning in a dense layer (by masking) is not built yet" in message
+    assert "every connection has its own weight" in message

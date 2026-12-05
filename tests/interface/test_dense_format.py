@@ -325,12 +325,24 @@ def test_an_update_that_declares_no_product_is_refused() -> None:
     )
 
 
-def test_pruning_in_a_dense_layer_is_refused_until_masking() -> None:
+def test_a_dense_layer_with_a_pruning_is_masked() -> None:
+    # Its behaviour is in `test_dense_masking.py`.
+    prune = px.policies.Prune(conn=Heavy())
+
+    static, state = chain((4,), Dense(3, bias=False, hint=DENSE, prune=prune)).build(
+        KEY
+    )
+
+    assert static.dense[0].masked and "dead" in state.dense[0]
+
+
+def test_pruning_a_dense_layer_that_shares_its_weights_is_refused() -> None:
     prune = px.policies.Prune(conn=Heavy())
 
     refused(
-        chain((4,), Dense(3, bias=False, hint=DENSE, prune=prune)),
-        r"fc0\.weight .* has the prune policy Heavy",
+        chain((4,), Dense(3, bias=False, shared=True, hint=DENSE, prune=prune)),
+        r"fc0\.weight .* has the prune policy Heavy; pruning in a dense layer is "
+        r"built only for a layer in which every connection has its own weight",
     )
 
 

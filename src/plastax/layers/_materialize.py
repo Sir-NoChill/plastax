@@ -43,7 +43,7 @@ from plastax._types import (
 from plastax.builder import BlockSpan, NetworkBuilder
 from plastax.distributed import refuse_sharded_layers
 from plastax.init import Fans
-from plastax.layers._growth import check_growing_levels, growing
+from plastax.layers._growth import check_growing_levels, growing, proposes_per_layer
 from plastax.layers._module import BuildError, _show
 from plastax.layers._record import ConnBlock, Record
 from plastax.layers._resolve import resolve
@@ -430,11 +430,13 @@ def _check_dense(record: Record, net: type[Network[Any]]) -> None:
     A dense layer is run as one product, which is what its forward policy must
     declare itself to be. A max pooling is the one dense layer that is not a
     product: its units combine with `px.monoid.max_`, and going backward it is
-    what `px.policies.MaxPoolBackward` computes. The rest of what is refused
-    is not built yet
-    (`plans/20261126T193513Z-dense-format.md` at the workspace root): the
-    update, masking, and a dense layer in a network whose units or levels
-    change.
+    what `px.policies.MaxPoolBackward` computes. A dense layer in which every
+    connection has its own weight may be pruned, and grown by a rule that
+    proposes: its weights are masked
+    (`plans/20261205T181518Z-dense-masking.md` at the workspace root). The
+    rest of what is refused is not built yet: pruning or growth in a dense
+    layer that shares its weights, a growth rule that scores, and a dense
+    layer in a network whose units or levels change.
 
     Args:
         record: The record.
@@ -509,17 +511,41 @@ def _check_dense(record: Record, net: type[Network[Any]]) -> None:
                 f"connection slots",
                 "Leave the capacity out",
             )
-        waits = (
-            ("prune", "pruning in a dense layer (by masking) is not built yet"),
-            ("grow", "growth in a dense layer (by masking) is not built yet"),
-        )
-        for phase, why in waits:
+        shares = block.native is not None or block.weight_shape is not None
+        for phase, what in (("prune", "pruning"), ("grow", "growth")):
             policy = getattr(policies, phase)
-            if policy is not None:
+            if policy is not None and shares:
+                # A mask of the weights leaves out a weight. One use of a
+                # shared weight, a tap of a convolution at one place, is not
+                # a weight.
                 raise refuse(
                     block,
-                    f"it has the {phase} policy {type(policy).__name__}; {why}",
+                    f"it has the {phase} policy {type(policy).__name__}; {what} "
+                    f"in a dense layer is built only for a layer in which "
+                    f"every connection has its own weight",
                     f"Give the layer `{phase}=None`, or leave the hint out",
+                )
+        if policies.grow is not None:
+            rule = type(policies.grow).__name__
+            if not proposes_per_layer(policies.grow):
+                raise refuse(
+                    block,
+                    f"its growth rule {rule} scores every pair of the layer. "
+                    f"In a dense layer only a rule that proposes is run so far",
+                    "Give the layer a rule that proposes "
+                    '(`proposer = "per_layer"`), or leave the hint out',
+                )
+            if not (
+                isinstance(_end(block.src_ids), UnitRun)
+                and isinstance(_end(block.dst_ids), UnitRun)
+            ):
+                raise refuse(
+                    block,
+                    f"it has the grow policy {rule}, and its sources or its "
+                    f"destinations are not consecutive units. Growth in a dense "
+                    f"layer finds a pair's weight from where its two units are "
+                    f"in a run",
+                    rows,
                 )
         if pruned[block.src].any() or pruned[block.dst].any():
             raise refuse(
@@ -661,8 +687,9 @@ def _with_step_fields[GS](
             f"{net.__name__} cannot be built. {_show(block.path)} is hinted "
             f"px.Format.DENSE, and the `step` of its update policy "
             f"{type(update).__name__} writes {', '.join(sorted(ends))}. A dense "
-            f"layer's connections do not change until masking is built. Leave "
-            f"the hint out, and the layer is stored as connection rows"
+            f"layer's connections have no ends to write, and whether one is "
+            f"dead is its pruning's to say. Leave the hint out, and the layer "
+            f"is stored as connection rows"
         )
     held = dict(arrays)
     for field in static.conn_fields:
@@ -985,20 +1012,38 @@ def materialize[GS](
                     static.dense, levels, static.input_ids
                 ),
             )
-        updates = [
-            policies.update
+        of_dense = [
+            policies
             for block, policies in zip(
                 record.blocks, resolve(net, record).conns, strict=True
             )
             if _is_dense(block)
         ]
+        updates = [policies.update for policies in of_dense]
+        # A block that may be pruned or grown is masked: it holds which
+        # weights are dead.
+        static = dataclasses.replace(
+            static,
+            dense=tuple(
+                dataclasses.replace(
+                    described,
+                    masked=policies.prune is not None or policies.grow is not None,
+                )
+                for described, policies in zip(static.dense, of_dense, strict=True)
+            ),
+        )
         state = dataclasses.replace(
             state,
             dense=tuple(
                 {
                     WEIGHT.name: jnp.asarray(
                         values.reshape(described.weight_shape), WEIGHT.dtype
-                    )
+                    ),
+                    **(
+                        {DEAD.name: jnp.zeros(described.weight_shape, jnp.bool_)}
+                        if described.masked
+                        else {}
+                    ),
                 }
                 for described, values in zip(
                     static.dense,

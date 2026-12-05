@@ -881,7 +881,11 @@ The layer is written as it is on rows, with `prune=` and `grow=`, and only the h
   the weight has `init`'s values and the default of every other field, as on rows. The value
   it held while dead is replaced. **Open:** whether a rule may grow a weight back with the
   value it held.
-- A layer that starts with every pair never holds more connections than it started with.
+- A layer may start with some pairs left out: `CreateConnections(..., where=mask)` on a
+  dense layer starts those pairs dead, with a weight of 0. Whatever it starts with, a
+  dense layer never holds more connections than it started with (`Capacity.INITIAL`):
+  growth commits, in selection order, as many as the layer is short of that number, and
+  drops the rest, as a full layer on rows does.
 - What a masked layer grows is counted in the state's `grown`.
 
 Two things differ from the same layer on rows, and a user is to be told both:
@@ -898,8 +902,8 @@ masking does not reduce memory. A layer that is to shrink stays on rows.
 
 Still refused in a dense layer, by name, when the network is built: pruning or growth in a
 layer that shares its weights (a convolution included); a growth rule that scores; growth
-between ends that are not consecutive units; a capacity that is a number; `where=`, so a
-masked layer starts with every pair; and unit pruning or addition in its units.
+between ends that are not consecutive units; a capacity that is a number; `where=` on a
+layer that shares its weights; and unit pruning or addition in its units.
 
 Also refused beside a dense layer, until each is built: connection growth or unit addition
 of the network's own, which re-levels the units (a dense block's connections are not seen

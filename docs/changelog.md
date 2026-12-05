@@ -87,8 +87,10 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
   the weights' shape is kept beside them, pruning sets it, growth clears it at the
   pair's one place, every product reads the weights through it, and a dead weight
   keeps its value and is not stepped. Such a layer was refused when the network was
-  built. Still refused: a dense layer that shares its weights, a growth rule that
-  scores, and a sparse start (`where=`).
+  built. `CreateConnections(..., where=)` on such a layer starts the pairs left out
+  dead, and the layer grows no more than brings it back to the number it started
+  with. Still refused: a dense layer that shares its weights, and a growth rule
+  that scores.
 
 - `px.layers.MaxPool(window, stride=None, padding="valid", grad=, hint=,
   forward=, backward=)`: max pooling over the spatial axes of a handle of shape

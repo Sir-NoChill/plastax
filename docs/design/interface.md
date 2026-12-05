@@ -132,8 +132,8 @@ px.layers.CreateConnections(*, init=None)    # called with (src, dst); returns n
 - Two calls may connect the same pair of units, as two connections with two weights. The same
   pair twice within one call is an error.
 
-Wiring that is not all-to-all is the same rule over handles indexed with integer arrays
-(section 2.3). There is no `connectivity=` argument and no wiring-rule object:
+Wiring that is not all-to-all is written in one of two ways. The first is the same rule
+over handles indexed with integer arrays (section 2.3):
 
 <!-- fmt: off -->
 ```python
@@ -142,8 +142,35 @@ self.readout(h[hidden], logits[hidden // GROUP])    # each hidden unit to one lo
 ```
 <!-- fmt: on -->
 
-`px.layers.Dense(features, *, bias=True, init=None, bias_init=None)` is a helper written with
-the primitives. It acts on the last axis of its handle, once per position along the leading
+The second is `where=`, on `CreateConnections` and on `px.layers.Dense` (built 2026-12-05;
+the keyword is `where`, owner, 2026-12-05): an array of booleans that broadcasts to the
+shape the handles broadcast to, and a pair where it is False is not created.
+
+<!-- fmt: off -->
+```python
+self.weight(x[None, :], y[:, None], where=mask)              # mask: destinations by sources
+px.layers.Dense(100, where=mask)                             # the same, for the helper
+px.layers.Dense(100, where=px.layers.sparse(fan_in=256))     # 256 random sources for each unit
+px.layers.Dense(20, where=px.layers.pairs(src=hidden, dst=hidden // GROUP))
+```
+<!-- fmt: on -->
+
+- `Dense` takes the array, or a function that is given `(features, n_in)` and returns it,
+  since the number of sources is not known until the layer is called. The mask is the same
+  at every position along the leading axes, and the bias is not affected.
+- `px.layers.sparse(*, fan_in=None, density=None, seed=0)` and
+  `px.layers.pairs(*, src, dst)` make such functions. They are numpy. `sparse` draws from
+  its own seed, so the wiring is the same every time the topology is traced: a topology is
+  traced without a key, and more than once. Two layers of one shape given one seed start
+  with the same pairs. With `density`, a unit may start with no source.
+- In a layer hinted `DENSE`, a mask is the form to use: the pairs left out start dead
+  (section 3.10), and the layer's two ends stay runs of units. Handles indexed with integer
+  arrays give ends that are not runs.
+- There is still no `connectivity=` argument. **Open:** a name for a `Dense` layer that is
+  not all-to-all, and for `Dense` beside `Format.DENSE` (owner, 2026-12-05).
+
+`px.layers.Dense(features, *, bias=True, init=None, bias_init=None, where=None)` is a helper
+written with the primitives. It acts on the last axis of its handle, once per position along the leading
 axes, and every connection has its own weight. A bias is one unit that is always 1 and a
 learned connection from it to each new unit, in a block of its own. A grid is flattened
 explicitly before a dense layer that should read all of it: `self.head(p.flatten())`.
@@ -160,13 +187,13 @@ and only as declaration (section 2.6):
 
 **Open:** which of these the primitives take, and which only the helpers.
 
-**Open:** random initial wiring (`px.layers.sparse(density=...)`, `fan_in=...` in the
-sketches). A topology is traced without a key. Either `trace` takes one, or a block holds a
-description of its wiring that is resolved when the network is materialized, or random wiring
-is numpy with a seeded generator and a helper that returns indices.
+Random initial wiring is numpy with a seeded generator (`px.layers.sparse`, above). The
+other two forms that were open, a key given to `trace` and a description resolved when the
+network is materialized, are not taken: the topology is traced again, without a key, each
+time the scopes of its policies are worked out.
 
-**Open:** where `capacity=px.Capacity.INITIAL` is written (section 3.10). It was an argument
-of the wiring rules, which no longer exist. Most likely `CreateConnections`.
+`capacity=` is written on `CreateConnections` and on `Dense` (section 3.10), not in a
+wiring.
 
 `px.layers.ReduceAll(n)` connects every feature unit to its `n` units, now and whenever a unit
 is created. A connection of it that is pruned is never restored.

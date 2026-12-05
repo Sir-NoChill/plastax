@@ -216,13 +216,15 @@ class ParallelMLP(px.layers.Module):
     """inputs -> sparse rewired layer -> LTU hidden units -> one logit each."""
 
     def setup(self) -> None:
-        # Sparse initial wiring is structure. `fan_in` gives every hidden unit that many
-        # random inputs. `capacity=INITIAL` gives the layer exactly as many connection slots
+        # Sparse initial wiring is structure: `where=` says which pairs the layer starts
+        # with. `fan_in` gives every hidden unit that many random inputs, drawn from the
+        # wiring's own seed. `capacity=INITIAL` gives the layer exactly as many connection slots
         # as it starts with connections: pruning frees a slot and growth can only fill free
         # slots, so the count is conserved without a counter in global state.
         self.hidden = px.layers.Dense(
             N_HIDDEN,
-            connectivity=px.layers.sparse(fan_in=INPUT_FANIN, capacity=px.Capacity.INITIAL),
+            where=px.layers.sparse(fan_in=INPUT_FANIN),
+            capacity=px.Capacity.INITIAL,
             init=px.init.lecun_uniform(),  # the topology sets the initial weights
             bias=False,
             # The input layer adds to what it inherits: it is pruned on a sign change and
@@ -237,7 +239,7 @@ class ParallelMLP(px.layers.Module):
         hidden = np.arange(N_HIDDEN)
         self.logits = px.layers.Dense(
             N_OUTPUTS,
-            connectivity=px.layers.pairs(src=hidden, dst=hidden // (N_HIDDEN // N_OUTPUTS)),
+            where=px.layers.pairs(src=hidden, dst=hidden // (N_HIDDEN // N_OUTPUTS)),
             init=px.init.lecun_uniform(),
             bias=False,
             # The output layer gives no policies: it takes the network's. Same update,

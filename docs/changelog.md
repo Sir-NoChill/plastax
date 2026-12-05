@@ -81,6 +81,12 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 
 ### Added
 
+- `px.layers.Dense(..., where=)`: which pairs the layer starts with, as an array of
+  booleans (destinations by sources) or a function of `(features, n_in)` that returns
+  one. It is the `where=` of the layer's `weight` primitive. `px.layers.sparse(fan_in=,
+  density=, seed=0)` and `px.layers.pairs(src=, dst=)` make such functions; `sparse`
+  draws from its own seed, so a topology traced twice has the same wiring.
+
 - A layer hinted `px.Format.DENSE` may be pruned and grown. A dense layer in which
   every connection has its own weight, given `prune=` (or inheriting the network's)
   or `grow=` with a `"per_layer"` rule that proposes, is masked: an array `dead` of

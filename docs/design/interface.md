@@ -563,6 +563,45 @@ A field is a column of unit or connection state, declared with its type.
   `GRAD = px.UnitField[np.float32]("grad_pre_act", default=0.0)`.
 - The framework collects the fields from the policies in use.
 
+**`@px.policy`** (built 2026-12-05) is how a policy declares them. It reads the class's
+annotated attributes and writes its constructor:
+
+<!-- fmt: off -->
+```python
+@px.policy
+class Keeps(px.policies.ForwardUnitPolicy):
+    combine = px.monoid.sum_                 # not annotated: left as it is
+    sign: float = 1.0                        # static: a Python value, fixed when it is made
+    pre: px.UnitField[np.float32] = 0.0      # a field of its own, with that default
+    seen: px.UnitField[np.float32]           # a field handed to it: Keeps(seen=other.pre)
+```
+<!-- fmt: on -->
+
+- An attribute is an argument of the constructor, by position in the order written or by
+  name. One with no value is required. The policy is frozen.
+- A field written with a number is the policy's own. A field written with no value, or
+  with a field as its value (`grad: px.UnitField[np.float32] = GRAD`), is handed to it.
+  Either may be given a field when the policy is made.
+- **A policy is a value.** Two policies of one class made with equal arguments are equal,
+  and a field of their own is the same field in both. So two layers given
+  `Keeps(sign=2.0)` are one policy to the engine, one sweep, and share one column. A
+  field of a policy's own is named by the policy's class and the arguments it was made
+  with.
+- **A column is over every unit (or connection) of the network**, whichever layers the
+  policy runs on, and holds the field's default elsewhere. Policies that differ in any
+  argument each have a column for a field of their own; a field several of them should
+  share is a module-level object handed to each.
+- A static attribute is part of what the policy is: changing it gives another policy, and
+  the step is compiled again. It has to be hashable. A value that changes while the
+  network runs belongs in the globals.
+- A network adds the fields its policies hold, its own and its layers'
+  (`Network.fields()`), as it adds an optimizer's. A field that is only named in a
+  method, and held by no policy, still has to be listed in `extra_unit_fields` or
+  `extra_conn_fields`.
+- `self.rng(g, element)` is a method of every policy made this way (section 3.5).
+  **Open:** what a type checker is told of the constructor and of a field's default
+  (`= 0.0` on an attribute annotated as a field).
+
 **The engine's own columns.** Every element has a few columns the engine keeps. They are
 ordinary fields, exported at the top level, and a policy may read them and may write them
 (owner, 2026-11-23). Writing one changes what the engine does next, so it is for a user who
@@ -629,6 +668,46 @@ def step(self, c, cid, g, total) -> px.ConnWrite:
   and the call is fully typed.
 - The framework gives each policy its stream when the network is built. The stream is derived
   from `g.seed`, `g.step`, the policy and the element.
+
+**Built 2026-12-05.** Global state is a class made with `@px.globals`, or `px.Globals()`
+for a network with no values of its own:
+
+<!-- fmt: off -->
+```python
+@dataclasses.dataclass(frozen=True)
+class Params:
+    lr: float = 0.1
+
+@px.globals
+class Globals:
+    hp: Params                      # read as g.hp.lr
+
+state = Net.build(key, globals=Globals(hp=Params(lr=0.01)))
+```
+<!-- fmt: on -->
+
+- The class is a frozen dataclass and a JAX pytree. Its values are arrays in the compiled
+  step, so another value does not compile the step again. A dataclass named in an
+  annotation (`Params`) is made a pytree of its fields by the decorator.
+- The framework adds `g.step`, an int32, and `g.seed`, a Python int, and a class may not
+  declare either name. They are set when the network is built (`step` 0, `seed` the
+  network's `seed`), and `step` is raised with the state's own counter at the end of each
+  step. A policy called during a step reads the number of steps completed before it.
+- A network may still be given any other pytree as its globals; it then has no `g.step`
+  or `g.seed`. **Open:** whether `px.Globals()` becomes the default of `Network.globals`,
+  which is `None` today.
+- `self.rng(g, element)` is on a policy made with `@px.policy`. It is plastax's own
+  counter-based generator (`plastax.rng`), not JAX keys: nothing is split and nothing is
+  carried in the state. The stream is a function of the seed, the step, the policy (what
+  it is: its class and arguments) and the element, so it replays exactly. Called again in
+  one step for one element it starts again from the same numbers.
+- What a user is to be told: the element of a connection is its slot on rows and its
+  place in a dense layer, so the same rule draws different numbers in the two formats
+  (section 3.10); and in a batched step every sample is handed the same global state, so
+  a policy draws the same numbers for every sample of the batch (by construction; not
+  tested). A network whose globals are not the framework's refuses `self.rng` by name.
+- `px.PerformanceWarning` exists as a category. Not built: the warning for a network with
+  a `reset_global`.
 
 ### 3.6 Accumulators
 

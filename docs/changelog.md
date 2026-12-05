@@ -81,6 +81,20 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 
 ### Added
 
+- `@px.policy`: a policy written as a class of annotated attributes. A static attribute
+  (`rate: float = 0.1`) and a field (`pre: px.UnitField[np.float32] = 0.0` for one of
+  the policy's own, or with no value for one handed to it) become arguments of the
+  constructor. The policy is frozen and is a value: two made alike are equal, are one
+  policy to the engine, and share the fields of their own. A network adds the fields
+  its policies hold, its own and its layers' (`Network.fields()`), so they need not be
+  listed in `extra_unit_fields`.
+
+- `@px.globals` and `px.Globals`: a network's global state as a frozen dataclass that
+  JAX reads as a pytree, with the user's values (`g.hp.lr`) and two the framework keeps,
+  `g.step` and `g.seed`. A policy made with `@px.policy` has `self.rng(g, element)`: a
+  stream of random numbers of its own for an element and a step, from the network's
+  seed. `px.PerformanceWarning` is the category of warnings about slow declarations.
+
 - `px.layers.Dense(..., where=)`: which pairs the layer starts with, as an array of
   booleans (destinations by sources) or a function of `(features, n_in)` that returns
   one. It is the `where=` of the layer's `weight` primitive. `px.layers.sparse(fan_in=,

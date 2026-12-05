@@ -1,6 +1,7 @@
 """plastax: declarative plastic-network traits for JAX."""
 
 from plastax import init, inspect, layers, monoid, optim, policies, rng, topology
+from plastax._globals import Globals, PerformanceWarning, globals  # noqa: A004 - the name users write
 from plastax._types import (
     ACTIVATION,
     DEAD,
@@ -29,6 +30,7 @@ from plastax.phases._candidates import (
     recommended_shortlist,
     shortlist_coverage,
 )
+from plastax.policies import policy
 from plastax.state import NetworkState, NetworkStatic, make_empty_state
 from plastax.step import StepResult, make_step
 from plastax.views import ConnView, ConnWrite, LayerView, UnitView, UnitWrite
@@ -37,6 +39,7 @@ __all__ = [
     "ACTIVATION",
     "Capacity",
     "ConnField",
+    "Globals",
     "ConnIdx",
     "ConnView",
     "ConnWrite",
@@ -50,6 +53,7 @@ __all__ = [
     "Network",
     "NetworkBuilder",
     "NetworkState",
+    "PerformanceWarning",
     "NetworkStatic",
     "Propagation",
     "PRUNED",
@@ -65,6 +69,7 @@ __all__ = [
     "UnitWrite",
     "WEIGHT",
     "distribute_state",
+    "globals",
     "init",
     "inspect",
     "layers",
@@ -73,6 +78,7 @@ __all__ = [
     "monoid",
     "optim",
     "policies",
+    "policy",
     "rng",
     "recommended_shortlist",
     "scheme_a_mesh",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import inspect
 import warnings
 from typing import TYPE_CHECKING, Any
@@ -12,6 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import PRNGKeyArray
 
+from plastax._globals import is_framework_globals
 from plastax._types import (
     ACTIVATION,
     DEAD,
@@ -62,6 +64,52 @@ if TYPE_CHECKING:
     from plastax.state import NetworkState, NetworkStatic
 
 
+def _with_fields_of[F: (UnitField[Any], ConnField[Any])](
+    listed: tuple[F, ...], policies: Any, attribute: str
+) -> tuple[F, ...]:
+    """A list of fields with those some policies hold added, each once.
+
+    Args:
+        listed: The fields so far.
+        policies: Policies, and anything else a cell may hold (None, `INHERIT`).
+        attribute: `"unit_fields"` or `"conn_fields"`: where a policy lists
+            the fields it holds, as one made with `@px.policy` does.
+
+    Returns:
+        The fields, in order, without one that is equal to an earlier one.
+    """
+    out = list(listed)
+    for policy in policies:
+        held = getattr(policy, attribute, ())
+        for field in held if isinstance(held, tuple) else ():
+            if field not in out:
+                out.append(field)
+    return tuple(out)
+
+
+@functools.cache
+def _layer_policies(cls: Any) -> tuple[object, ...]:
+    """The policies the layers of a network's topology were given.
+
+    Args:
+        cls: The network class.
+
+    Returns:
+        Every cell of every block of the traced topology that holds a policy.
+        Empty for a network with no topology. Traced once for a class.
+    """
+    if cls.topology is None or cls.input_shape is None:
+        return ()
+    record = cls._trace()
+    cells: list[object] = []
+    for block in (*record.unit_blocks, *record.blocks):
+        cells += [
+            getattr(block.policies, cell.name)
+            for cell in dataclasses.fields(block.policies)
+        ]
+    return tuple(cells)
+
+
 @dataclasses.dataclass(frozen=True)
 class Resolved[GS]:
     """A network's optional policies and fields, one attribute per cell.
@@ -77,7 +125,9 @@ class Resolved[GS]:
         grow_conn: the connection growth policy.
         grow_unit: the unit addition policy.
         unit_fields: the unit fields beyond the builtin ones: the network's
-            `extra_unit_fields`, then the optimizer's.
+            `extra_unit_fields`, then the optimizer's, then those its own
+            policies hold (`unit_fields` on a policy, as `@px.policy` gives).
+            Not those of the policies its layers were given: `Network.fields`.
         conn_fields: the connection fields beyond the builtin ones, likewise.
     """
 
@@ -233,6 +283,13 @@ class Network[GS]:
                     )
                 halves[half] = policy
         prune, grow = cls.prune, cls.grow
+        # The network's own policies, for the fields they hold.
+        own = [
+            getattr(pair, half, None)
+            for pair in (cls.forward, cls.backward, prune, grow)
+            for half in ("conn", "unit")
+        ]
+        own += [halves["conn"], halves["unit"], cls.loss, cls.reset_global]
         # Narrowed here and not through `_on_network`: mypy joins the two growth
         # protocols to `object` when it solves that function's type variable.
         grow_conn = (
@@ -245,15 +302,52 @@ class Network[GS]:
             prune_unit=None if prune is None else _on_network(prune.unit),
             grow_conn=grow_conn,
             grow_unit=None if grow is None else _on_network(grow.unit),
-            unit_fields=(
-                *cls.extra_unit_fields,
-                *(() if opt is None else opt.unit_fields),
+            unit_fields=_with_fields_of(
+                (*cls.extra_unit_fields, *(() if opt is None else opt.unit_fields)),
+                own,
+                "unit_fields",
             ),
-            conn_fields=(
-                *cls.extra_conn_fields,
-                *(() if opt is None else opt.conn_fields),
+            conn_fields=_with_fields_of(
+                (*cls.extra_conn_fields, *(() if opt is None else opt.conn_fields)),
+                own,
+                "conn_fields",
             ),
         )
+
+    @classmethod
+    def fields(
+        cls,
+    ) -> tuple[tuple[UnitField[np.generic], ...], tuple[ConnField[np.generic], ...]]:
+        """Every field of the network beyond the builtin ones.
+
+        The fields of `resolved()`, and after them the fields held by the
+        policies the layers of its topology were given. A field that several
+        policies hold is listed once.
+
+        Returns:
+            The unit fields and the connection fields.
+
+        Raises:
+            BuildError: if two different fields have one name; and whatever
+                tracing the topology raises.
+        """
+        # Imported here: plastax.layers imports this module.
+        from plastax.layers import BuildError
+
+        resolved = cls.resolved()
+        given = _layer_policies(cls)
+        units = _with_fields_of(resolved.unit_fields, given, "unit_fields")
+        conns = _with_fields_of(resolved.conn_fields, given, "conn_fields")
+        named: dict[str, object] = {}
+        for field in (*units, *conns):
+            other = named.setdefault(field.name, field)
+            if other != field:
+                raise BuildError(
+                    f"{cls.__name__} cannot be built. Two different fields are "
+                    f"named {field.name!r}: {other!r} and {field!r}. A field is "
+                    f"one object, used by every policy that reads or writes it"
+                )
+        return units, conns
 
     @classmethod
     def build(
@@ -387,7 +481,8 @@ class Network[GS]:
                 None for the class's.
 
         Returns:
-            The value with every leaf an array.
+            The value with every leaf an array. A global state made by a
+            class of `@px.globals` has its `step` at 0 and the network's seed.
 
         Raises:
             BuildError: if the value is not a pytree of numbers and arrays.
@@ -397,7 +492,14 @@ class Network[GS]:
 
         value = cls.globals if globals is None else globals
         try:
-            return jax.tree_util.tree_map(jnp.asarray, value)
+            on_device = jax.tree_util.tree_map(jnp.asarray, value)
+            if is_framework_globals(on_device):
+                # What the framework keeps there: no step is completed yet, and
+                # the seed is the network's.
+                on_device = dataclasses.replace(
+                    on_device, step=jnp.int32(0), seed=int(cls.seed)
+                )
+            return on_device
         except TypeError as error:
             raise BuildError(
                 f"the globals of {cls.__name__} are not a pytree of numbers and "

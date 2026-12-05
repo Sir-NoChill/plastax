@@ -121,14 +121,14 @@ class NetworkBuilder[GS]:
             ACTIVATION,
             LEVEL,
             *((PRUNED,) if net.unit_capacity is not None else ()),
-            *net.resolved().unit_fields,
+            *net.fields()[0],
         )
         self._conn_fields: tuple[ConnField[np.generic], ...] = (
             FROM_ID,
             TO_ID,
             DEAD,
             WEIGHT,
-            *net.resolved().conn_fields,
+            *net.fields()[1],
         )
         # level is derived at finalize() time (topo.initial_levels) and
         # pruned from the unit capacity, never user-settable; from_id/to_id/

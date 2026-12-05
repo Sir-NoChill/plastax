@@ -38,6 +38,7 @@ from plastax.policies._pairs import (
     Prune,
     Update,
 )
+from plastax.policies._policy import policy
 from plastax.policies._pool import MaxPoolBackward, MaxReduce
 from plastax.policies._unit import (
     AddUnitPolicy,
@@ -77,6 +78,7 @@ __all__ = [
     "UpdateConnPolicy",
     "UpdateUnitPolicy",
     "batch_written_reduction",
+    "policy",
     "WeightProposal",
     "predicate_add_conn",
 ]

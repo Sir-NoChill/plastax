@@ -215,14 +215,14 @@ class _Tracer:
     """
 
     def __init__(self, net: type[Network[Any]], record: Record, g: Any) -> None:
-        resolved = net.resolved()
+        unit_fields, conn_fields = net.fields()
         units = (
             ACTIVATION,
             LEVEL,
             *((PRUNED,) if net.unit_capacity is not None else ()),
-            *resolved.unit_fields,
+            *unit_fields,
         )
-        conns = (FROM_ID, TO_ID, DEAD, WEIGHT, *resolved.conn_fields)
+        conns = (FROM_ID, TO_ID, DEAD, WEIGHT, *conn_fields)
         self.unit_specs: dict[str, _Field[Any]] = {s.name: s for s in units}
         self.conn_specs: dict[str, _Field[Any]] = {s.name: s for s in conns}
         n = max(record.num_units, 1)

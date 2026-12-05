@@ -240,6 +240,11 @@ class DenseBlock:
             update, and keeps the value it had until its place is grown again.
             False for a block whose layer has no pruning and no growth, which
             has no such array.
+        capacity: The most connections the block may hold, for a block that
+            started with some of its pairs left out (`where=`): the number it
+            started with, which its growth does not pass. None for a block
+            that started with every pair, which can hold no more than it has
+            places.
     """
 
     path: tuple[str, ...]
@@ -254,6 +259,7 @@ class DenseBlock:
     pool: Pooling | None = None
     src_constant: float | None = None
     masked: bool = False
+    capacity: int | None = None
 
 
 @jax.tree_util.register_dataclass

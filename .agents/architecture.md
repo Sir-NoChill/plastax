@@ -231,7 +231,7 @@ seed field, which is how that library hands the seed to the backward pass.
 `build_batched_phases`, `BatchedPhases`, `Phase`, `StepInputs`); the phases are
 built in private modules beside it. `_phases.py` holds the per-phase builders;
 `_walk.py` the level walk over connection rows and whole unit columns (dense
-blocks in a network with rows send there too); `_dense.py` what is specific
+blocks in a network with rows send there too); `dense/_passes.py` what is specific
 to dense blocks (their update, and the passes of a network with no rows on unit
 columns held by their runs); `_update.py` the connection update on rows;
 `_prune_fusion.py` pruning fused into the forward pass; `_claim.py`,

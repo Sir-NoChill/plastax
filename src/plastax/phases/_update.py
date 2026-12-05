@@ -37,8 +37,8 @@ from plastax.views import ConnView, UnitView
 
 if TYPE_CHECKING:
     pass
-from plastax.phases._dense import batched_update_dense_of
 from plastax.phases._scopes import bucket_spans, phase_scopes
+from plastax.phases.dense._passes import batched_update_dense_of
 
 
 def build_batched_update_conn[GS](

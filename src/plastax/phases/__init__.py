@@ -7,7 +7,7 @@ prune_conn, add_unit, add_conn, reset_global.
 This module assembles the phases of a step and, for a batched step, picks
 how its passes run: on connection rows and whole unit columns
 (`plastax.phases._walk`), or for a network with no rows, on unit columns
-held by their runs (`plastax.phases._dense`). The phases themselves are in
+held by their runs (`plastax.phases.dense._passes`). The phases themselves are in
 the private modules beside it.
 """
 
@@ -23,13 +23,6 @@ from jaxtyping import Array, Bool
 from plastax.network import Network
 from plastax.phases._add_conn import build_add_conn_phase
 from plastax.phases._claim import FREE_BLOCK, TRITON_CLAIM_BLOCK, triton_claim_applies
-from plastax.phases._dense import (
-    build_dense_forward,
-    build_dense_passes,
-    build_update_dense_phase,
-    runs_dense_backward,
-    runs_dense_forward,
-)
 from plastax.phases._phases import (
     build_add_unit_phase,
     build_backward_phase,
@@ -49,6 +42,13 @@ from plastax.phases._prune_fusion import (
 from plastax.phases._scopes import Phase, StepInputs, phase_scopes
 from plastax.phases._update import build_batched_update_conn
 from plastax.phases._walk import build_csr_backward, build_csr_forward, has_product
+from plastax.phases.dense._passes import (
+    build_dense_forward,
+    build_dense_passes,
+    build_update_dense_phase,
+    runs_dense_backward,
+    runs_dense_forward,
+)
 from plastax.state import Columns, NetworkState, NetworkStatic
 
 __all__ = [

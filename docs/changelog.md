@@ -75,7 +75,7 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 
 - `plastax.phases` is a package. It exports `build_phases`, `build_batched_phases`,
   `BatchedPhases`, `Phase` and `StepInputs`; the phases are built in private modules
-  beside it (`_walk`, `_dense`, `_update`, `_phases`, `_prune_fusion`, `_claim`,
+  beside it (`_walk`, `dense._passes`, `_update`, `_phases`, `_prune_fusion`, `_claim`,
   `_candidates`, `_select`, `_add_conn`), which code that reached into `plastax.phases`
   for anything else now imports from. Nothing exported from `plastax` changes.
 

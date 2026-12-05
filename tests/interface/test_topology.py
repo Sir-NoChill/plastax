@@ -168,7 +168,7 @@ def test_max_pool_creates_one_unit_per_window() -> None:
 
 
 def test_sparse_fan_in_gives_every_unit_that_many_distinct_inputs() -> None:
-    fc = px.layers.Dense(6, connectivity=px.layers.sparse(fan_in=3), bias=False)
+    fc = px.layers.Dense(6, where=px.layers.sparse(fan_in=3), bias=False)
     r = built(lambda m, x: m.fc(x), (10,), fc=fc)
 
     pairs = r.pairs(fc)
@@ -179,7 +179,7 @@ def test_sparse_fan_in_gives_every_unit_that_many_distinct_inputs() -> None:
 
 
 def test_sparse_density_gives_about_that_fraction_of_connections() -> None:
-    fc = px.layers.Dense(40, connectivity=px.layers.sparse(density=0.25), bias=False)
+    fc = px.layers.Dense(40, where=px.layers.sparse(density=0.25), bias=False)
     r = built(lambda m, x: m.fc(x), (40,), fc=fc)
 
     assert 0.15 * 1600 < len(r.pairs(fc)) < 0.35 * 1600
@@ -187,7 +187,7 @@ def test_sparse_density_gives_about_that_fraction_of_connections() -> None:
 
 def test_explicit_pairs_are_the_only_connections() -> None:
     wiring = px.layers.pairs(src=np.array([0, 1, 2, 3]), dst=np.array([0, 0, 1, 1]))
-    fc = px.layers.Dense(2, connectivity=wiring, bias=False)
+    fc = px.layers.Dense(2, where=wiring, bias=False)
     r = built(lambda m, x: m.fc(x), (4,), fc=fc)
 
     sources = np.asarray(px.inspect.sources(r.net, fc)).reshape(-1)

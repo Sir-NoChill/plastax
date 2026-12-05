@@ -205,7 +205,7 @@ def test_unit_with_no_incoming_connections_gets_the_identity(
     forward = px.policies.SumThenActivate() if policy == "sum" else Largest()
     fc = px.layers.Dense(
         2,
-        connectivity=wiring,
+        where=wiring,
         bias=False,
         init=px.init.constant(1.0),
         **frozen(forward),

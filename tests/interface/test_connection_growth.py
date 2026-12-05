@@ -96,7 +96,8 @@ def rewiring_network(
     """x -> hidden (sparse, rewired, count conserved) -> out (fixed)."""
     hidden = px.layers.Dense(
         N_HIDDEN,
-        connectivity=px.layers.sparse(fan_in=FAN_IN, capacity=px.Capacity.INITIAL),
+        where=px.layers.sparse(fan_in=FAN_IN),
+        capacity=px.Capacity.INITIAL,
         bias=False,
         init=px.init.constant(1.0),
         hint=px.Hint(format=getattr(px.Format, fmt)),

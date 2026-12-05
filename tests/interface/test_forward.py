@@ -130,7 +130,7 @@ def test_strided_valid_convolution_with_two_channels() -> None:
 
 def test_explicit_pairs_sum_only_what_they_connect() -> None:
     wiring = px.layers.pairs(src=np.array([0, 1, 2, 3]), dst=np.array([0, 0, 1, 1]))
-    fc = px.layers.Dense(2, connectivity=wiring, bias=False, init=px.init.constant(2.0))
+    fc = px.layers.Dense(2, where=wiring, bias=False, init=px.init.constant(2.0))
     out = outputs(lambda m, x: m.fc(x), X, fc=fc)
 
     support.close(out, [2.0 * (X[0] + X[1]), 2.0 * (X[2] + X[3])])
@@ -139,7 +139,7 @@ def test_explicit_pairs_sum_only_what_they_connect() -> None:
 def test_sparse_layer_sums_only_its_connections() -> None:
     fc = px.layers.Dense(
         5,
-        connectivity=px.layers.sparse(fan_in=2),
+        where=px.layers.sparse(fan_in=2),
         bias=False,
         init=px.init.constant(1.0),
     )

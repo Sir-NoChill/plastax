@@ -245,7 +245,8 @@ def test_rewired_layer_keeps_its_connection_count_while_it_rewires() -> None:
     network, rewired = deepr(regrow=True)
     hidden = px.layers.Dense(
         n_hidden,
-        connectivity=px.layers.sparse(fan_in=fan_in, capacity=px.Capacity.INITIAL),
+        where=px.layers.sparse(fan_in=fan_in),
+        capacity=px.Capacity.INITIAL,
         bias=False,
         init=px.init.lecun_uniform(),
         hint=px.Hint(format=px.Format.COO),

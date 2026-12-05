@@ -96,7 +96,7 @@ def test_initializer_sees_the_fan_in_of_a_sparse_layer() -> None:
     """With 4 inputs per unit out of 400, the bound follows 4, not 400."""
     fc = px.layers.Dense(
         50,
-        connectivity=px.layers.sparse(fan_in=4),
+        where=px.layers.sparse(fan_in=4),
         bias=False,
         init=px.init.lecun_uniform(),
     )

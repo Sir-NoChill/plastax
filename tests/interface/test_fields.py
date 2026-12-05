@@ -47,10 +47,14 @@ class Keeps(px.policies.ForwardUnitPolicy[Scalar, px.Globals]):
 
 @px.policy
 class WritesTrace(px.policies.UpdateUnitPolicy[px.Globals]):
-    """Writes the shared field."""
+    """Writes the shared field, which it holds as an attribute: a network adds the
+    fields its policies hold.
+    """
+
+    trace: px.UnitField[f32] = TRACE
 
     def update(self, u: px.UnitView, i: px.UnitIdx, g: px.Globals) -> Any:
-        return px.UnitWrite.of((TRACE, 10.0 * u[px.ACTIVATION, i]))
+        return px.UnitWrite.of((self.trace, 10.0 * u[px.ACTIVATION, i]))
 
 
 @px.policy

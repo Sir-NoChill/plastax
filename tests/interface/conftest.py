@@ -25,6 +25,7 @@ SMOKE: dict[str, tuple[str, ...]] = {
         "test_dense_record.py",
         "test_hints.py",
     ),
+    "policy": ("test_policy_decorator.py", "test_framework_globals.py"),
     "dense-masking": (
         "test_dense_masking.py",
         "test_deepr_hybrid.py",

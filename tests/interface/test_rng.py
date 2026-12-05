@@ -11,7 +11,6 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-import pytest
 from jaxtyping import Array, Float
 
 import plastax as px
@@ -169,13 +168,10 @@ def test_two_policies_on_the_same_units_have_independent_streams() -> None:
     assert abs(np.corrcoef(a, b)[0, 1]) < 0.2
 
 
-@pytest.mark.open_question(
-    "How a policy is given its stream is not specified beyond 'when the network is "
-    "built'. This assumes it follows the policy's place in the network."
-)
-def test_stream_follows_the_policys_place_in_the_network_not_the_python_object() -> (
-    None
-):
+def test_stream_follows_what_the_policy_is_not_the_python_object() -> None:
+    """A stream is keyed by the policy's class and arguments, so two equal policies
+    made apart draw the same numbers.
+    """
     a, b = Draws(), Draws()
     ra, out_a = drawing_network(a)
     rb, out_b = drawing_network(b)

@@ -102,6 +102,11 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 - `px.activations`: `identity`, `relu`, `tanh`, `sigmoid` and `ltu`, each a function
   and the derivative used going back. They are values, so policies made with them
   compare equal.
+- An activation gives a layer's units their two unit halves: by keyword,
+  `px.layers.Dense(64, **relu.policies())`, or on the handle the layer returns,
+  `relu(self.fc(x))`, which make the same network. On a handle it is refused for part
+  of a layer's units, for units whose layer gave them a forward or backward unit policy
+  of its own, for units that already have an activation, and for the network's inputs.
 - `@px.globals` and `px.Globals`: a network's global state as a frozen dataclass that
   JAX reads as a pytree, with the user's values (`g.hp.lr`) and two the framework keeps,
   `g.step` and `g.seed`. A policy made with `@px.policy` has `self.rng(g, element)`: a

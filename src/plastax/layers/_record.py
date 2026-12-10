@@ -9,7 +9,8 @@ never calls it.
 from __future__ import annotations
 
 import inspect
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import Any
 
 import numpy as np
 
@@ -18,6 +19,7 @@ from plastax.init import Initializer
 from plastax.layers._module import BuildError, Module, setup_tree
 from plastax.layers._policies import ConnPolicies, UnitPolicies
 from plastax.layers._units import ShapeError, Units
+from plastax.policies import INHERIT, BackwardUnitPolicy, ForwardUnitPolicy
 from plastax.state import Convolution, Pooling
 
 
@@ -220,6 +222,9 @@ class Record:
     # module can be traced again.
     _paths: dict[int, tuple[str, ...]] = field(default_factory=dict, repr=False)
     _called: set[int] = field(default_factory=set, repr=False)
+    # The unit blocks an activation was applied to through a handle, by their first
+    # unit, with the activation's name.
+    _activated: dict[int, str] = field(default_factory=dict, repr=False)
 
     @property
     def constants(self) -> np.ndarray:
@@ -297,6 +302,76 @@ class Record:
         units = self._new_units(shape)
         self.unit_blocks.append(UnitBlock(path, start, units.shape, constant, policies))
         return units
+
+    def _activate(
+        self,
+        units: Units,
+        activation: str,
+        forward: ForwardUnitPolicy[Any, Any],
+        backward: BackwardUnitPolicy[Any, Any],
+    ) -> None:
+        """Give the blocks of units a handle names an activation's two unit halves.
+
+        Every block is checked before any is changed.
+
+        Args:
+            units: The handle the activation was applied to.
+            activation: The activation's name, for the messages.
+            forward: The forward unit half.
+            backward: The backward unit half.
+
+        Raises:
+            BuildError: If the trace has finished; if the handle names units no
+                layer made, or part of a block; or if a block has a forward or
+                backward unit policy from its layer, or an activation already.
+        """
+        self._check_open()
+        ids = np.unique(units.ids)
+        left = ids.size
+        touched: list[UnitBlock] = []
+        for block in self.unit_blocks:
+            size = int(np.prod(block.shape, dtype=np.int64))
+            named = int(
+                np.count_nonzero((ids >= block.start) & (ids < block.start + size))
+            )
+            if named == 0:
+                continue
+            left -= named
+            where = ".".join(block.path) or "the root"
+            if named < size:
+                raise BuildError(
+                    f"the activation {activation} was applied to {named} of the "
+                    f"{size} units of {where}. The units a layer makes have one "
+                    f"unit policy, so an activation is applied to all of them; "
+                    f"units that differ are made by a layer of their own"
+                )
+            if block.start in self._activated:
+                raise BuildError(
+                    f"the activation {activation} was applied to a handle, and "
+                    f"the units of {where} already have the activation "
+                    f"{self._activated[block.start]}. Units have one activation; "
+                    f"apply the one that is meant"
+                )
+            for phase in ("forward", "backward"):
+                given = getattr(block.policies, phase)
+                if given is not INHERIT:
+                    raise BuildError(
+                        f"the activation {activation} was applied to a handle, and "
+                        f"{where} was given a {phase} unit policy of its own "
+                        f"({given!r}). Give the layer the policies that are meant, "
+                        f"or leave its `{phase}` unit half to the network and "
+                        f"apply the activation"
+                    )
+            touched.append(block)
+        if left:
+            raise BuildError(
+                f"the activation {activation} was applied to {left} units that no "
+                f"layer made, such as the network's inputs. An activation is "
+                f"applied to the units a layer returns"
+            )
+        for block in touched:
+            block.policies = replace(block.policies, forward=forward, backward=backward)
+            self._activated[block.start] = activation
 
     def _add_block(self, block: ConnBlock) -> None:
         """Write down one block of connections.

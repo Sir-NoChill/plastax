@@ -12,6 +12,7 @@ by sources.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import jax
@@ -20,6 +21,7 @@ import numpy as np
 import pytest
 
 import plastax as px
+import plastax.layers as pxl
 
 from . import nets
 from .nets import DENSE, LR, T2, W23, W34, X4
@@ -249,3 +251,189 @@ def test_an_activation_is_a_value() -> None:
 def test_a_backward_half_cannot_be_made_without_the_pre_activation_it_reads() -> None:
     with pytest.raises(TypeError, match="required.*'pre'"):
         P.ActivationBackward(activation=px.activations.tanh)
+
+
+# --------------------------------------------------------------------------- #
+# An activation on a layer, and on a handle
+# --------------------------------------------------------------------------- #
+class Handled(pxl.Module):
+    """4 inputs -> `hidden` -> `out`, with `on_hidden` applied to `hidden`'s handle."""
+
+    def __init__(self, on_hidden: Any, **hidden: Any) -> None:
+        self.on_hidden = on_hidden
+        self.hidden_given = hidden
+
+    def setup(self) -> None:
+        self.hidden = nets.dense(W34, **self.hidden_given)
+        self.out = nets.dense(W23)
+
+    def __call__(self, x: pxl.Units) -> pxl.Units:
+        return self.out(self.on_hidden(self.hidden(x)))
+
+
+def handled(topology: pxl.Module, **fields: Any) -> type[px.Network[Any]]:
+    """The network of `network`, over a topology that gives `hidden` its halves."""
+    grad = fields.get("grad", P.GRAD)
+    out = P.SumThenActivate()
+    attributes = {
+        "topology": topology,
+        "input_shape": (4,),
+        "forward": P.Forward(conn=P.WeightedSum(), unit=out),
+        "backward": P.Backward(
+            conn=P.WeightedSumBackward(grad=grad),
+            unit=P.ActivationBackward(pre=out.pre, **fields),
+        ),
+        "loss": P.SquaredErrorLossPolicy(
+            **({"seed": fields["seed"]} if "seed" in fields else {})
+        ),
+        "optimizer": px.optim.sgd(LR, grad),
+        "batch_reduction": P.MeanFloatFirstRest(),
+    }
+    return type("Net", (px.Network,), attributes)
+
+
+def hidden_units(topology: pxl.Module) -> pxl.UnitBlock:
+    """The block of units `hidden` made, as the topology's record holds it."""
+    record = pxl.trace(topology, {"x": (4,)})
+    (block,) = [b for b in record.unit_blocks if b.path[0] == "hidden"]
+    return block
+
+
+@pytest.mark.parametrize("activation", SMOOTH.values(), ids=SMOOTH.keys())
+def test_an_activation_gives_the_two_unit_halves_of_a_layer(
+    activation: px.activations.Activation,
+) -> None:
+    summed = P.SumThenActivate(activation=activation)
+
+    assert activation.policies() == {
+        "forward": P.Forward(unit=summed),
+        "backward": P.Backward(
+            unit=P.ActivationBackward(pre=summed.pre, activation=activation)
+        ),
+    }
+
+
+@pytest.mark.parametrize("activation", SMOOTH.values(), ids=SMOOTH.keys())
+def test_an_activation_on_a_handle_is_the_layer_given_its_policies(
+    activation: px.activations.Activation,
+) -> None:
+    on_the_handle = hidden_units(Handled(activation))
+    by_keyword = hidden_units(Handled(lambda h: h, **activation.policies()))
+
+    assert on_the_handle.policies == by_keyword.policies
+    assert on_the_handle.policies.forward == P.SumThenActivate(activation=activation)
+
+
+@pytest.mark.parametrize("batch", [None, 2])
+@pytest.mark.parametrize("hint", [None, DENSE], ids=["rows", "dense"])
+@pytest.mark.parametrize("activation", SMOOTH.values(), ids=SMOOTH.keys())
+def test_a_network_with_an_activation_on_a_handle_learns_as_jax_grad_says(
+    activation: px.activations.Activation, hint: px.Hint | None, batch: int | None
+) -> None:
+    net = handled(Handled(activation, hint=hint))
+    if batch is None:
+        xs, ts = X4[None], T2[None]
+        run = nets.Run(net).step(X4, T2, STEPS)
+    else:
+        xs, ts = np.stack([X4, X4_B]), np.stack([T2, T2_B])
+        run = nets.Run(net, batch=batch).step(xs, ts, STEPS)
+
+    w1, w2 = descended(activation, xs, ts)
+
+    assert not np.allclose(w1, W34)
+    np.testing.assert_allclose(run.layer("hidden")["weight"], w1, rtol=1e-4, atol=1e-6)
+    np.testing.assert_allclose(
+        run.layer("out", "hidden")["weight"], w2, rtol=1e-4, atol=1e-6
+    )
+
+
+def test_an_activation_returns_the_handle_it_was_given() -> None:
+    seen: list[tuple[pxl.Units, pxl.Units]] = []
+
+    def apply(h: pxl.Units) -> pxl.Units:
+        seen.append((h, px.activations.tanh(h)))
+        return seen[-1][1]
+
+    pxl.trace(Handled(apply), {"x": (4,)})
+
+    assert seen[0][0] is seen[0][1]
+
+
+def test_an_activation_reaches_a_layer_through_another_arrangement_of_its_units() -> (
+    None
+):
+    tanh = px.activations.tanh
+
+    block = hidden_units(Handled(lambda h: tanh(h.reshape(3, 1)).flatten()))
+
+    assert block.policies.forward == P.SumThenActivate(activation=tanh)
+
+
+def test_an_activation_on_a_handle_can_be_handed_other_fields() -> None:
+    grad = px.UnitField("my_grad", np.float32)
+    seed = px.UnitField("my_seed", np.float32)
+    tanh = px.activations.tanh
+    net = handled(
+        Handled(lambda h: tanh(h, grad=grad, seed=seed)), grad=grad, seed=seed
+    )
+
+    run = nets.Run(net).step(X4, T2, STEPS)
+
+    w1, _ = descended(tanh, X4[None], T2[None])
+    np.testing.assert_allclose(run.layer("hidden")["weight"], w1, rtol=1e-4, atol=1e-6)
+    assert tanh.policies(grad=grad, seed=seed)["backward"].unit.grad is grad
+
+
+# What an activation on a handle refuses, each by the layer's name: (what is done to
+# `hidden`'s handle, what `hidden` was given, what the message says).
+relu, tanh = px.activations.relu, px.activations.tanh
+REFUSED: dict[str, tuple[Callable[[pxl.Units], pxl.Units], dict[str, Any], str]] = {
+    # A block of units has one unit policy, so an activation is on all of it.
+    "part_of_a_layer": (
+        lambda h: relu(h[:2]),
+        {},
+        r"2 of the 3 units of hidden\.units",
+    ),
+    "a_layer_with_unit_halves_of_its_own": (
+        relu,
+        {"forward": P.Forward(unit=P.SumThenActivate())},
+        r"hidden\.units was given a forward unit policy of its own",
+    ),
+    "a_layer_given_an_activation_by_keyword": (
+        relu,
+        tanh.policies(),
+        r"hidden\.units was given a forward unit policy of its own",
+    ),
+    "a_second_activation": (
+        lambda h: relu(tanh(h)),
+        {},
+        r"the units of hidden\.units already have the activation tanh",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("on_hidden", "given", "message"), REFUSED.values(), ids=REFUSED.keys()
+)
+def test_an_activation_on_a_handle_refuses_what_a_block_of_units_cannot_have(
+    on_hidden: Callable[[pxl.Units], pxl.Units], given: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(pxl.BuildError, match=message):
+        pxl.trace(Handled(on_hidden, **given), {"x": (4,)})
+
+
+def test_an_activation_is_not_applied_to_the_inputs() -> None:
+    class OnInputs(pxl.Module):
+        def setup(self) -> None:
+            self.fc = nets.dense(W34)
+
+        def __call__(self, x: pxl.Units) -> pxl.Units:
+            return self.fc(relu(x))
+
+    with pytest.raises(pxl.BuildError, match="no layer made"):
+        pxl.trace(OnInputs(), {"x": (4,)})
+
+
+def test_an_activation_is_applied_to_a_handle_and_nothing_else() -> None:
+    with pytest.raises(TypeError, match="a handle"):
+        relu(np.zeros(3, np.float32))  # type: ignore[arg-type]

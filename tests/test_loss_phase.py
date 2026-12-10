@@ -161,10 +161,9 @@ def test_retired_per_output_signature_is_rejected_with_a_migration_hint() -> Non
         _net_with_loss(_PerOutput(), (LossGrad,))
 
 
-def test_seed_field_must_be_a_declared_float_unit_column() -> None:
-    """The seed column must exist on the network and hold floats."""
-    with pytest.raises(TypeError, match="seed_field"):
-        _net_with_loss(px.policies.SoftmaxCrossEntropyLossPolicy(LossGrad), ())
+def test_seed_field_must_be_a_float_unit_column() -> None:
+    """The seed column holds floats; the network adds it, listed or not."""
+    _net_with_loss(px.policies.SoftmaxCrossEntropyLossPolicy(LossGrad), ())
     counts = px.UnitField[np.int32]("counts")
     with pytest.raises(TypeError, match="float"):
         _net_with_loss(px.policies.SoftmaxCrossEntropyLossPolicy(counts), (counts,))  # type: ignore[arg-type]

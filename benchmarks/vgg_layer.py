@@ -107,7 +107,7 @@ def network(features: int, lr: float) -> type[px.Network[None]]:
         input_shape = (32, 32, 64)
         forward = px.policies.Forward(conn=WeightedSum(), unit=Sum())
         backward = px.policies.Backward(conn=SendGrad(), unit=Grad())
-        loss = px.policies.SoftmaxCrossEntropyLossPolicy(seed_field=SEED)
+        loss = px.policies.SoftmaxCrossEntropyLossPolicy(seed=SEED)
         optimizer = px.optim.sgd(lr, GRAD)
         extra_unit_fields = (GRAD, SEED)
         batch_reduction = px.policies.MeanFloatFirstRest()

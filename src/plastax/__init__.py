@@ -1,6 +1,16 @@
 """plastax: declarative plastic-network traits for JAX."""
 
-from plastax import init, inspect, layers, monoid, optim, policies, rng, topology
+from plastax import (
+    activations,
+    init,
+    inspect,
+    layers,
+    monoid,
+    optim,
+    policies,
+    rng,
+    topology,
+)
 from plastax._globals import Globals, PerformanceWarning, globals  # noqa: A004 - the name users write
 from plastax._types import (
     ACTIVATION,
@@ -70,6 +80,7 @@ __all__ = [
     "WEIGHT",
     "distribute_state",
     "globals",
+    "activations",
     "init",
     "inspect",
     "layers",

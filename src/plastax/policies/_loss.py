@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 from typing import Protocol, runtime_checkable
 
 import jax.numpy as jnp
@@ -13,6 +12,8 @@ from plastax._types import (
     ACTIVATION,
     UnitField,
 )
+from plastax.policies._policy import policy
+from plastax.policies._shipped import SEED
 from plastax.views import UnitView
 
 
@@ -67,7 +68,7 @@ class LossPolicy[GS](Protocol):
         ...
 
 
-@dataclasses.dataclass(frozen=True)
+@policy
 class SoftmaxCrossEntropyLossPolicy:
     """Softmax over the output activations, cross-entropy against the targets.
 
@@ -76,17 +77,27 @@ class SoftmaxCrossEntropyLossPolicy:
 
     - loss ``L = sum(t * (log(s) - z))``, the max-subtracted log-sum-exp form
       of ``-sum(t * log(softmax(a)))``, finite for any finite logits;
-    - seed ``dL/da = exp(z) / s - t``, written to `seed_field`.
+    - seed ``dL/da = exp(z) / s - t``, written to `seed`.
 
     Matches plastax-cpp's `SoftmaxCrossEntropyLossPolicy` operation for operation in
     float32 (max, then the shifted exponentials and their sum, then the
     per-output quotient and the target-weighted log-sum-exp).
 
     Attributes:
-        seed_field: the unit column the gradient seed is written to.
+        seed: the unit field the gradient seed is written to. The network adds it
+            to its fields.
     """
 
-    seed_field: UnitField[np.float32]
+    seed: UnitField[np.float32] = SEED
+
+    @property
+    def seed_field(self) -> UnitField[np.float32]:
+        """The field the framework writes the seed to: `seed`.
+
+        Returns:
+            The field, under the name `LossPolicy` reads.
+        """
+        return self.seed
 
     def calculate_loss(
         self,

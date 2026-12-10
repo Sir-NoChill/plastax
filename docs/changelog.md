@@ -89,6 +89,19 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
   its policies hold, its own and its layers' (`Network.fields()`), so they need not be
   listed in `extra_unit_fields`.
 
+- The shipped policies of backpropagation: `px.policies.WeightedSum`,
+  `WeightedSumBackward`, `SumThenActivate`, `ActivationBackward`, `PassThroughBackward`
+  and `SquaredErrorLossPolicy`, on two shared fields, `px.policies.GRAD` (the gradient
+  at a unit's pre-activation) and `px.policies.SEED` (the loss's gradient at an
+  output). A network written with them lists no field. `SumThenActivate` keeps the
+  pre-activation in a field of its own, `pre`, which `ActivationBackward` is handed.
+- **Breaking:** `px.policies.SoftmaxCrossEntropyLossPolicy` takes its field as `seed=`
+  (was `seed_field=`), defaulting to `px.policies.SEED`, and is made with
+  `@px.policy`: the network adds the field, so it no longer has to be listed in
+  `extra_unit_fields`. The `LossPolicy` protocol still reads `seed_field`.
+- `px.activations`: `identity`, `relu`, `tanh`, `sigmoid` and `ltu`, each a function
+  and the derivative used going back. They are values, so policies made with them
+  compare equal.
 - `@px.globals` and `px.Globals`: a network's global state as a frozen dataclass that
   JAX reads as a pytree, with the user's values (`g.hp.lr`) and two the framework keeps,
   `g.step` and `g.seed`. A policy made with `@px.policy` has `self.rng(g, element)`: a

@@ -40,6 +40,16 @@ from plastax.policies._pairs import (
 )
 from plastax.policies._policy import policy
 from plastax.policies._pool import MaxPoolBackward, MaxReduce
+from plastax.policies._shipped import (
+    GRAD,
+    SEED,
+    ActivationBackward,
+    PassThroughBackward,
+    SquaredErrorLossPolicy,
+    SumThenActivate,
+    WeightedSum,
+    WeightedSumBackward,
+)
 from plastax.policies._unit import (
     AddUnitPolicy,
     BackwardUnitPolicy,
@@ -52,10 +62,13 @@ __all__ = [
     "Backward",
     "Forward",
     "Grow",
+    "GRAD",
     "INHERIT",
+    "SEED",
     "Inherit",
     "Prune",
     "Update",
+    "ActivationBackward",
     "AddUnitPolicy",
     "BackwardConnPolicy",
     "BackwardUnitPolicy",
@@ -67,6 +80,7 @@ __all__ = [
     "MaxPoolBackward",
     "MaxReduce",
     "MeanFloatFirstRest",
+    "PassThroughBackward",
     "Proposal",
     "ProposeAddConnPolicy",
     "PruneConnPolicy",
@@ -75,8 +89,12 @@ __all__ = [
     "ResetGlobalPolicy",
     "ScoreAddConnPolicy",
     "SoftmaxCrossEntropyLossPolicy",
+    "SquaredErrorLossPolicy",
+    "SumThenActivate",
     "UpdateConnPolicy",
     "UpdateUnitPolicy",
+    "WeightedSum",
+    "WeightedSumBackward",
     "batch_written_reduction",
     "policy",
     "WeightProposal",

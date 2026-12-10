@@ -161,7 +161,7 @@ def run_plastax(args: argparse.Namespace, xb: Any, yb: Any) -> dict[str, Any]:
         input_shape = (784,)
         forward = px.policies.Forward(conn=WeightedSum(), unit=Sum())
         backward = px.policies.Backward(conn=SendGrad(), unit=Grad())
-        loss = px.policies.SoftmaxCrossEntropyLossPolicy(seed_field=seed)
+        loss = px.policies.SoftmaxCrossEntropyLossPolicy(seed=seed)
         optimizer = px.optim.sgd(args.lr, grad)
         extra_unit_fields = (grad, seed)
         batch_reduction = px.policies.MeanFloatFirstRest()

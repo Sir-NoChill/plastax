@@ -14,6 +14,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jaxtyping import TypeCheckError
 
 import plastax as px
 import plastax.layers as pxl
@@ -83,7 +84,7 @@ def network(
         "topology": topology,
         "input_shape": shape,
         "forward": px.policies.Forward(conn=WeightedSum(), unit=Summed()),
-        "capacity_align": ALIGN,
+        "config": px.Config(capacity_align=ALIGN),
         **attributes,
     }
     return type("Net", (px.Network,), fields)
@@ -324,17 +325,18 @@ def test_a_bucket_is_rounded_up_to_a_multiple_of_the_alignment() -> None:
 
 
 def test_the_alignment_is_1024_unless_the_network_says_otherwise() -> None:
-    net = network(three_layers())
-    del net.capacity_align
+    net = network(three_layers(), config=px.Config())
 
-    assert net.capacity_align == 1024
+    assert net.config.capacity_align == 1024
     assert all(capacity % 1024 == 0 for capacity in net.build(KEY)[0].level_capacities)
 
 
 def test_headroom_is_added_to_the_spare_room_of_each_bucket() -> None:
     topology = module(lambda m, x: m.fc(x), fc=Dense(40, bias=False))
-    tight = built(network(topology, capacity_align=1))[1]
-    roomy = built(network(topology, capacity_align=1, capacity_headroom=0.5))[1]
+    tight = built(network(topology, config=px.Config(capacity_align=1)))[1]
+    roomy = built(
+        network(topology, config=px.Config(capacity_align=1, capacity_headroom=0.5))
+    )[1]
     (run,) = roomy.conn_runs[0]
 
     # 200 connections; the bucket is never smaller than 64 slots.
@@ -345,14 +347,16 @@ def test_headroom_is_added_to_the_spare_room_of_each_bucket() -> None:
 
 @pytest.mark.parametrize("align", [0, 1000, 1.5, True])
 def test_an_alignment_that_is_not_a_power_of_two_is_refused(align: Any) -> None:
-    with pytest.raises(BuildError, match="capacity_align.*power of two"):
-        network(three_layers(), capacity_align=align).build(KEY)
+    # A value of the wrong kind is refused by the annotation first under the test
+    # suite's runtime type checking.
+    with pytest.raises((BuildError, TypeCheckError), match="capacity_align"):
+        network(three_layers(), config=px.Config(capacity_align=align)).build(KEY)
 
 
 @pytest.mark.parametrize("headroom", [-0.5, "half"])
 def test_headroom_that_is_not_a_fraction_is_refused(headroom: Any) -> None:
-    with pytest.raises(BuildError, match="capacity_headroom"):
-        network(three_layers(), capacity_headroom=headroom).build(KEY)
+    with pytest.raises((BuildError, TypeCheckError), match="capacity_headroom"):
+        network(three_layers(), config=px.Config(capacity_headroom=headroom)).build(KEY)
 
 
 # --------------------------------------------------------------------------- #

@@ -53,7 +53,7 @@ class Net(px.Network[None]):
 
 
 class ShardedNet(Net):
-    sharding = SHARDS
+    config = px.Config(sharding=SHARDS)
 
 
 def refused(name: str) -> Any:

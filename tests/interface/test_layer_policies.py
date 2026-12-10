@@ -120,7 +120,7 @@ def network(topology_: pxl.Module, **fields: Any) -> type[px.Network[None]]:
         update = fields.pop("update", None)
         prune = fields.pop("prune", None)
         grow = fields.pop("grow", None)
-        unit_capacity = fields.pop("unit_capacity", None)
+        config = fields.pop("config", px.Config())
         extra_unit_fields = (GRAD, SEEN)
 
     assert not fields
@@ -445,7 +445,11 @@ def test_the_growth_of_units_is_still_inherited() -> None:
             return px.UnitWrite.of((px.ACTIVATION, 0.0))
 
     spawn = Spawn()
-    net = network(two_layers(), grow=px.policies.Grow(unit=spawn), unit_capacity=64)
+    net = network(
+        two_layers(),
+        grow=px.policies.Grow(unit=spawn),
+        config=px.Config(unit_capacity=64),
+    )
 
     assert block(net, "first", "units").grow is spawn
     assert net.policy_table().overrides() == []

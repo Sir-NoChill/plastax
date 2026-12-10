@@ -394,7 +394,9 @@ def test_a_hyperparameter_is_read_from_the_globals_and_changed_without_compiling
 
 def test_g_step_is_the_number_of_steps_completed_and_g_seed_is_the_networks() -> None:
     policy = Scaled()
-    run = nets.Run(single(policy, seed=41), globals=Globals(hp=Params()))
+    run = nets.Run(
+        single(policy, config=px.Config(seed=41)), globals=Globals(hp=Params())
+    )
 
     seen, in_globals, in_state = [], [], []
     for _ in range(3):
@@ -490,7 +492,7 @@ class DrawsTwice(px.policies.UpdateConnPolicy):
 
 def draws(policy: Draws, *, seed: int = 0, steps: int = 1) -> dict[str, np.ndarray]:
     """What `policy` drew for each of `UNITS` units in the last of `steps` steps."""
-    net = single(policy, features=UNITS, seed=seed)
+    net = single(policy, features=UNITS, config=px.Config(seed=seed))
     run = nets.Run(net, globals=px.Globals()).step(X4, times=steps)
     return {
         name: run.units("fc", getattr(policy, name))

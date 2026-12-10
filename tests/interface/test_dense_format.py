@@ -368,7 +368,11 @@ def test_a_capacity_on_a_dense_layer_is_refused() -> None:
 
 
 def test_a_dense_layer_under_pipeline_propagation_is_refused() -> None:
-    net = chain((4,), Dense(3, hint=DENSE), propagation=px.Propagation.PIPELINE)
+    net = chain(
+        (4,),
+        Dense(3, hint=DENSE),
+        config=px.Config(propagation=px.Propagation.PIPELINE),
+    )
 
     refused(net, r"fc0\.weight .* pipeline propagation")
 

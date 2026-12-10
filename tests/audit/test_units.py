@@ -49,7 +49,7 @@ def three_layers(of_the_network: Any = None, **network: Any) -> type[px.Network[
 def test_unit_pruning_given_to_one_layer_removes_that_layers_units_alone(
     of_the_network: Any,
 ) -> None:
-    net = three_layers(of_the_network, unit_capacity=32)
+    net = three_layers(of_the_network, config=px.Config(unit_capacity=32))
     static, state = net.build(nets.KEY)
 
     state = px.make_step(net, static)(

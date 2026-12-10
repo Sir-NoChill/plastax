@@ -58,7 +58,7 @@ def network(topology: pxl.Module, **attributes: Any) -> type[px.Network[None]]:
         "topology": topology,
         "input_shape": (5,),
         "forward": WeightedSum(),
-        "capacity_align": 64,
+        "config": px.Config(capacity_align=64),
         **attributes,
     }
     return type("Net", (px.Network,), fields)
@@ -194,7 +194,11 @@ def split(grows: Any, propagation: px.Propagation | None = None) -> Any:
             self.head(hidden[:, None], out[None, :])
             return out
 
-    extra = {} if propagation is None else {"propagation": propagation}
+    extra = (
+        {}
+        if propagation is None
+        else {"config": px.Config(capacity_align=64, propagation=propagation)}
+    )
     return network(Topology(), **extra)
 
 

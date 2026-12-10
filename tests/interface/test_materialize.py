@@ -55,12 +55,12 @@ class Summed(px.policies.ForwardUnitPolicy):
 
 class Linear(px.Network[None]):
     forward = px.policies.Forward(conn=WeightedSum(), unit=Summed())
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 class Recurrent(px.Network[None]):
     forward = px.policies.Forward(conn=WeightedSum(), unit=Summed())
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 def module(call: Callable[..., Any], **layers: Any) -> pxl.Module:

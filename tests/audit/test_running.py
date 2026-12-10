@@ -218,7 +218,10 @@ def test_a_driver_a_pair_and_a_bare_state_are_read_alike() -> None:
     "room",
     [
         pytest.param({}, id="as_built"),
-        pytest.param({"capacity": 20, "unit_capacity": 40}, id="with_spare_capacity"),
+        pytest.param(
+            {"capacity": 20, "config": px.Config(unit_capacity=40)},
+            id="with_spare_capacity",
+        ),
     ],
 )
 def test_room_that_is_not_used_is_neither_units_nor_connections(
@@ -378,7 +381,7 @@ class Unsharded(px.Network[None]):
 
 
 class ShardedNet(Unsharded):
-    sharding = SHARDS
+    config = px.Config(sharding=SHARDS)
 
 
 @functools.cache

@@ -127,7 +127,7 @@ def network(topology: pxl.Module, **attributes: Any) -> type[px.Network[None]]:
         "input_shape": (5,),
         "forward": WeightedSum(),
         "extra_conn_fields": (MARK,),
-        "capacity_align": 64,
+        "config": px.Config(capacity_align=64),
         "batch_reduction": px.policies.MeanFloatFirstRest(),
         **attributes,
     }
@@ -359,7 +359,10 @@ def test_a_rule_fires_on_the_steps_of_its_trigger_only() -> None:
 
 def test_the_networks_structural_interval_gates_a_layers_rule_too() -> None:
     one = rule(EveryPair, dedupe_live=False, max_new_per_step=1)
-    net = network(three_layers(grow=grow(one), capacity=20), structural_interval=3)
+    net = network(
+        three_layers(grow=grow(one), capacity=20),
+        config=px.Config(capacity_align=64, structural_interval=3),
+    )
 
     assert Built(net).step(5).grown == [1, 0, 0, 1, 0]
 
@@ -417,7 +420,10 @@ def test_the_same_seed_grows_the_same_connections() -> None:
 
 def test_another_seed_grows_other_connections() -> None:
     def grown(seed: int) -> list[tuple[int, int]]:
-        net = network(three_layers(grow=grow(AtRandom()), capacity=20), seed=seed)
+        net = network(
+            three_layers(grow=grow(AtRandom()), capacity=20),
+            config=px.Config(capacity_align=64, seed=seed),
+        )
         return Built(net).step(3).pairs("middle")
 
     assert grown(1) != grown(2)

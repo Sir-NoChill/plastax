@@ -169,7 +169,7 @@ def growing(
     Args:
         first: Keywords of the first layer.
         grow: The middle layer's growth rule, or None.
-        network: Other attributes of the network (`seed`, `structural_interval`).
+        network: Other attributes of the network (its `config`).
         **middle: Other keywords of the middle layer (`prune=`, `capacity=`, ...).
 
     Returns:
@@ -369,7 +369,7 @@ FIRES: list[tuple[str, Any, dict[str, Any], int | None, list[int]]] = [
     (
         "on_the_networks_structural_interval",
         ONE_A_STEP,
-        {"structural_interval": 3},
+        {"config": px.Config(structural_interval=3)},
         None,
         [1, 0, 0, 1, 0],
     ),
@@ -426,7 +426,9 @@ def test_two_layers_with_two_rules_each_fill_their_own_slots() -> None:
 
 def test_what_is_drawn_is_the_seeds_and_each_layer_draws_apart() -> None:
     def seeded(seed: int) -> Stepped:
-        net = growing(grow=AtRandom(), capacity=20, network={"seed": seed})
+        net = growing(
+            grow=AtRandom(), capacity=20, network={"config": px.Config(seed=seed)}
+        )
         return Stepped(net).step(3)
 
     one, two, other = seeded(1), seeded(1), seeded(2)

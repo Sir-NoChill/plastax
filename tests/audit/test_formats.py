@@ -573,11 +573,11 @@ class Heavy(px.policies.PruneConnPolicy):
 
 def product(**declared: Any) -> Callable[[], Any]:
     """Build inputs -> `fc0`, a tensor product: `declared` is the layer's, but for
-    `forward`, `backward` and `propagation`, which are the network's.
+    `forward`, `backward` and `config`, which are the network's.
     """
     of_network = {
         name: declared.pop(name)
-        for name in ("forward", "backward", "propagation")
+        for name in ("forward", "backward", "config")
         if name in declared
     }
 
@@ -701,7 +701,7 @@ REFUSED: list[tuple[str, Callable[[], Any], type[Exception], str | None]] = [
     ),
     (
         "a_tensor_product_under_pipeline_propagation",
-        product(propagation=px.Propagation.PIPELINE),
+        product(config=px.Config(propagation=px.Propagation.PIPELINE)),
         BuildError,
         r"fc0\.weight .* pipeline propagation",
     ),

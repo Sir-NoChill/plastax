@@ -88,7 +88,7 @@ def network(topology: pxl.Module, **attributes: Any) -> type[px.Network[None]]:
         "topology": topology,
         "input_shape": (N_IN,),
         "forward": px.policies.Forward(conn=WeightedSum(), unit=Summed()),
-        "capacity_align": 64,
+        "config": px.Config(capacity_align=64),
         **attributes,
     }
     return type("Net", (px.Network,), fields)
@@ -335,7 +335,7 @@ def test_unit_field_of_a_dense_leaves_out_its_constant_unit() -> None:
 
 
 def test_free_unit_slots_are_not_units() -> None:
-    net = network(three_layers(), unit_capacity=40)
+    net = network(three_layers(), config=px.Config(capacity_align=64, unit_capacity=40))
     static, state = net.build(KEY)
     assert np.asarray(state.units["activation"]).shape == (40,)
 

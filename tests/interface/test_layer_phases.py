@@ -149,7 +149,7 @@ def network(topology: pxl.Module, **attributes: Any) -> type[px.Network[None]]:
         "forward": px.policies.Forward(conn=WeightedSum(), unit=Summed()),
         "extra_unit_fields": (SEEN,),
         "extra_conn_fields": (SLOT,),
-        "capacity_align": 64,
+        "config": px.Config(capacity_align=64),
         "batch_reduction": px.policies.MeanFloatFirstRest(),
         **attributes,
     }
@@ -334,7 +334,10 @@ def test_a_layer_given_no_pruning_keeps_every_connection() -> None:
 
 
 def test_unit_pruning_given_to_one_layer_tests_that_layers_units_alone() -> None:
-    net = network(three_layers(prune=px.policies.Prune(unit=Every())), unit_capacity=32)
+    net = network(
+        three_layers(prune=px.policies.Prune(unit=Every())),
+        config=px.Config(capacity_align=64, unit_capacity=32),
+    )
     built = Built(net).step()
 
     # `Every` selects whatever it is asked about, and only the middle's units went.
@@ -446,7 +449,7 @@ def test_two_unit_prunings_each_test_their_own_units() -> None:
     net = network(
         three_layers(prune=px.policies.Prune(unit=Every())),
         prune=px.policies.Prune(unit=Never()),
-        unit_capacity=32,
+        config=px.Config(capacity_align=64, unit_capacity=32),
     )
     built = Built(net).step()
 

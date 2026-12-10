@@ -197,7 +197,9 @@ def test_the_step_counter_is_the_number_of_steps_completed() -> None:
 
 
 def test_the_seed_is_the_networks() -> None:
-    static, (state,) = run(network(Scaled(), seed=41), Globals(hp=Params()))
+    static, (state,) = run(
+        network(Scaled(), config=px.Config(seed=41)), Globals(hp=Params())
+    )
 
     assert state.globals_.seed == 41
 
@@ -254,7 +256,7 @@ class Draws(px.policies.ForwardUnitPolicy):
 
 
 def draws(policy: Draws, *, seed: int = 0, steps: int = 1) -> dict[str, np.ndarray]:
-    net = network(policy, features=UNITS, seed=seed)
+    net = network(policy, features=UNITS, config=px.Config(seed=seed))
     static, states = run(net, px.Globals(), steps=steps)
     return {
         name: column(static, states[-1], getattr(policy, name))

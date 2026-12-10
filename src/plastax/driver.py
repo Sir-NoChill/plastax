@@ -13,7 +13,7 @@ PIPELINE bucket's never-used tail is -- which the driver fixes inside the same
 step: it grows the full buckets and claims the dropped candidates, re-running
 nothing but the growth phase's claim.
 Unit overflow (`NetworkState.unit_overflow`, an AddUnitPolicy spawn that found no
-free unit slot) is not a retrace event: `Network.unit_capacity` is fixed, so
+free unit slot) is not a retrace event: `Network.config.unit_capacity` is fixed, so
 the dropped spawn stays dropped and the flag is the caller's to read.
 
 The resort flag is acted on under TOPOLOGICAL propagation only. A PIPELINE
@@ -148,7 +148,7 @@ class Driver[GS]:
         self._layout: Literal["auto", "edge_list", "csr", "triton"] = layout
         self._fuse_prune: Literal["auto", "triton", "xla", "off"] = fuse_prune
         self._growth: Literal["auto", "xla", "triton"] = growth
-        self._resorts = net.propagation is Propagation.TOPOLOGICAL
+        self._resorts = net.config.propagation is Propagation.TOPOLOGICAL
         self._step: StepFn[GS] = self._make_step()
         # The step that also returns the forward pass's outputs, made when it is
         # first asked for and again after the static configuration changes.

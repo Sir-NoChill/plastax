@@ -22,8 +22,9 @@ from plastax._types import (
     PRUNED,
     TO_ID,
     WEIGHT,
+    Config,
     ConnField,
-    Propagation,
+    Format,
     ShardSpec,
     UnitField,
 )
@@ -187,34 +188,10 @@ class Network[GS]:
             builtin ones. An optimizer's are not listed here.
         extra_conn_fields: the network's own per-connection fields beyond the
             builtin ones.
-        propagation: the propagation strategy used to schedule updates.
-        kahn_max_depth: max depth for Kahn-order propagation, or None if unbounded.
-        sharding: Scheme-A sharding config, or None for a single device.
-        seed: the network seed keying the framework's counter-based RNG
-            (`plastax.rng`); identical seeds give identical draw streams.
-        structural_interval: run the structural phases (unit addition and
-            growth, and so the resort growth triggers) only every this many
-            steps -- ``step % n == 0`` fires them. Default 1 (every step).
-            The growth rule's own ``trigger`` composes on top: both gates
-            must pass for growth to run. Pruning is not gated: unit and
-            connection pruning run every step, as in plastax-cpp.
-        unit_capacity: the number of unit slots, or None (the default) for
-            exactly the built unit count. A capacity sizes every unit column
-            to that many slots and adds the built-in `PRUNED` column: the
-            built units are live and the slots above them are free (marked
-            pruned). A slot that holds no live unit is skipped by every pass's
-            apply and by connection growth, and keeps its field defaults.
-            Input and output units are always built units and are never
-            pruned.
-        capacity_headroom: extra room for connections in every bucket of a
-            network built from its topology, beyond what its layers are given,
-            as a fraction of that: 0.0 (the default) for none, 1.0 for as much
-            again. It belongs to no layer.
-        capacity_align: the number of connection slots a bucket's capacity is
-            rounded up to a multiple of, for a network built from its
-            topology. A power of two; 1024 by default.
-        max_levels: the unit-level bound: a child unit's level is clamped to
-            ``[1, max_levels - 1]``. Default 1024, the C++ library's bound.
+        config: the network's configuration, a `plastax.Config`: the plain
+            values that are not policies (`propagation`, `seed`,
+            `unit_capacity`, the capacities of its buckets, `max_levels`,
+            `structural_interval`, `sharding`). The defaults when not given.
         batch_reduction: how a batched step combines the per-sample unit
             columns before its once-per-batch phases (see `BatchReductionPolicy`),
             or None (the default). A batched step requires one; a streaming
@@ -236,15 +213,7 @@ class Network[GS]:
 
     extra_unit_fields: tuple[UnitField[np.generic], ...] = ()
     extra_conn_fields: tuple[ConnField[np.generic], ...] = ()
-    propagation: Propagation = Propagation.TOPOLOGICAL
-    kahn_max_depth: int | None = None
-    sharding: ShardSpec | None = None
-    seed: int = 0
-    structural_interval: int = 1
-    unit_capacity: int | None = None
-    capacity_headroom: float = 0.0
-    capacity_align: int = 1024
-    max_levels: int = 1024
+    config: Config = Config()
     batch_reduction: BatchReductionPolicy | None = None
 
     def __init_subclass__(cls) -> None:
@@ -391,37 +360,16 @@ class Network[GS]:
         from plastax.layers._growth import check_layer_growth
 
         name = cls.__name__
-        refuse_sharded_layers(cls.sharding, cls.topology is not None, name)
+        refuse_sharded_layers(cls.config.sharding, cls.topology is not None, name)
         record = cls._trace()
         if len(record.outputs) != 1:
             raise NotImplementedError(
                 f"the topology of {name} returns {len(record.outputs)} handles; "
                 f"only one is supported so far"
             )
-        # Read as objects: a subclass may have set anything.
-        headroom: object = cls.capacity_headroom
-        align: object = cls.capacity_align
-        if isinstance(headroom, bool) or not isinstance(headroom, int | float):
-            raise BuildError(
-                f"{name}.capacity_headroom is a fraction of extra room, a number "
-                f"of at least 0; got {headroom!r}"
-            )
-        if headroom < 0:
-            raise BuildError(
-                f"{name}.capacity_headroom is a fraction of extra room and cannot "
-                f"be negative; got {headroom!r}"
-            )
-        if (
-            isinstance(align, bool)
-            or not isinstance(align, int)
-            or align < 1
-            or align & (align - 1)
-        ):
-            raise BuildError(
-                f"{name}.capacity_align is the number of slots a bucket is "
-                f"rounded up to a multiple of, a power of two such as 1024; got "
-                f"{align!r}"
-            )
+        refuse_what_is_not_built(cls)
+        headroom = cls.config.capacity_headroom
+        align = cls.config.capacity_align
         on_device = cls._globals_on_device(globals)
         table = resolve(cls, record)
         # What can be fixed is reported before what cannot be run yet.
@@ -497,7 +445,7 @@ class Network[GS]:
                 # What the framework keeps there: no step is completed yet, and
                 # the seed is the network's.
                 on_device = dataclasses.replace(
-                    on_device, step=jnp.int32(0), seed=int(cls.seed)
+                    on_device, step=jnp.int32(0), seed=int(cls.config.seed)
                 )
             return on_device
         except TypeError as error:
@@ -873,7 +821,7 @@ def _refuse_layer_policies(
                 f"policies of their own yet (layer policies, stage 5).",
             )
         )
-    if cls.unit_capacity is None:
+    if cls.config.unit_capacity is None:
         groups.append(
             (
                 [
@@ -1154,6 +1102,79 @@ def _validate_field_names(cls: type[Network[Any]]) -> None:
         seen.add(spec.name)
 
 
+# The values that were attributes of a network and are now in its `config`.
+_MOVED_TO_CONFIG = (
+    "propagation",
+    "seed",
+    "unit_capacity",
+    "capacity_headroom",
+    "capacity_align",
+    "max_levels",
+    "kahn_max_depth",
+    "structural_interval",
+    "sharding",
+)
+
+
+def _validate_config(cls: type[Network[Any]]) -> None:
+    """Check that a network's configuration is a `Config`, given as `config`.
+
+    Args:
+        cls: the Network subclass being validated.
+
+    Raises:
+        BuildError: if the class body sets a value that belongs in the
+            configuration, or `config` is not a `plastax.Config`.
+    """
+    # Imported here: plastax.layers imports this module.
+    from plastax.layers import BuildError
+
+    for name in _MOVED_TO_CONFIG:
+        if name in vars(cls):
+            raise BuildError(
+                f"{cls.__name__}.{name} is not an attribute of a network: it is "
+                f"part of the network's configuration. Write "
+                f"`config = px.Config({name}={vars(cls)[name]!r})`, with the "
+                f"network's other configuration in the same px.Config"
+            )
+    config: object = cls.config
+    if not isinstance(config, Config):
+        raise BuildError(
+            f"{cls.__name__}.config is a px.Config, such as "
+            f"px.Config(seed=0); got {config!r}"
+        )
+
+
+def refuse_what_is_not_built(cls: type[Network[Any]]) -> None:
+    """Refuse a configuration that asks for what no network can do yet.
+
+    Args:
+        cls: the network being built.
+
+    Raises:
+        BuildError: if the configuration asks for representation optimization,
+            or for `plastax.Format.DENSE` as the format of every layer.
+    """
+    # Imported here: plastax.layers imports this module.
+    from plastax.layers import BuildError
+
+    name = cls.__name__
+    if cls.config.representation_optimization:
+        raise BuildError(
+            f"{name} cannot be built. Its configuration has "
+            f"representation_optimization=True, and the framework changing "
+            f"formats on its own is not built yet. Leave it out, and hint the "
+            f"layers: `hint=px.Hint(format=px.Format.DENSE)`"
+        )
+    if cls.config.format is Format.DENSE:
+        raise BuildError(
+            f"{name} cannot be built. Its configuration has "
+            f"format=px.Format.DENSE, and a default format of DENSE for every "
+            f"layer is not built yet. Leave it out, and hint each layer that "
+            f"is to be dense: `hint=px.Hint(format=px.Format.DENSE)`"
+        )
+
+
 def _validate_traits(cls: type[Network[Any]]) -> None:
     """Run the runtime concept check for a Network subclass.
 
@@ -1180,6 +1201,7 @@ def _validate_traits(cls: type[Network[Any]]) -> None:
             "the growth window moved onto the growth rule. Set "
             "`max_level_gap` (int, default 1) on the grow.conn policy instead."
         )
+    _validate_config(cls)
     forward = _as_pair(cls, "forward", Forward, ForwardConnPolicy, ForwardUnitPolicy)
     if forward is None:
         raise TypeError(f"{cls.__name__}.forward is required and was not set")
@@ -1236,12 +1258,6 @@ def _validate_traits(cls: type[Network[Any]]) -> None:
 
     if cls.loss is not None:
         _validate_loss(cls, cls.loss)
-
-    interval: object = getattr(cls, "structural_interval", 1)
-    if not isinstance(interval, int) or isinstance(interval, bool) or interval < 1:
-        raise TypeError(
-            f"{cls.__name__}.structural_interval must be an int >= 1; got {interval!r}"
-        )
 
     _validate_unit_slots(cls)
 
@@ -1305,7 +1321,7 @@ def _validate_batch_reduction(cls: type[Network[Any]]) -> None:
     unit_fields: tuple[UnitField[Any], ...] = (
         ACTIVATION,
         LEVEL,
-        *((PRUNED,) if cls.unit_capacity is not None else ()),
+        *((PRUNED,) if cls.config.unit_capacity is not None else ()),
         *cls.extra_unit_fields,
     )
     if isinstance(policy, FieldReductions):
@@ -1354,24 +1370,16 @@ def _validate_batch_reduction(cls: type[Network[Any]]) -> None:
 
 
 def _validate_unit_slots(cls: type[Network[Any]]) -> None:
-    """Check `unit_capacity`, `max_levels` and the unit lifecycle slots.
+    """Check the unit lifecycle slots against the configuration.
 
     Args:
         cls: the Network subclass being validated (for error messages).
 
     Raises:
-        TypeError: if `unit_capacity` is neither None nor an int >= 1,
-            `max_levels` is not an int >= 2, or `prune.unit` or `grow.unit` is
-            declared without a `unit_capacity`.
+        TypeError: if `prune.unit` or `grow.unit` is declared without a
+            `unit_capacity` in the network's configuration.
     """
-    capacity: object = getattr(cls, "unit_capacity", None)
-    if capacity is not None and (
-        not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1
-    ):
-        raise TypeError(
-            f"{cls.__name__}.unit_capacity must be None or an int >= 1; "
-            f"got {capacity!r}"
-        )
+    capacity = cls.config.unit_capacity
     if cls.resolved().prune_unit is not None and capacity is None:
         raise TypeError(
             f"{cls.__name__}.prune.unit requires a unit_capacity: the `PRUNED` "
@@ -1382,16 +1390,7 @@ def _validate_unit_slots(cls: type[Network[Any]]) -> None:
             f"{cls.__name__}.grow.unit requires a unit_capacity: children are "
             "placed in the free unit slots, which exist only with one"
         )
-    reject_sharded_unit_lifecycle(cls, cls.sharding)
-    max_levels: object = getattr(cls, "max_levels", 1024)
-    if (
-        not isinstance(max_levels, int)
-        or isinstance(max_levels, bool)
-        or max_levels < 2
-    ):
-        raise TypeError(
-            f"{cls.__name__}.max_levels must be an int >= 2; got {max_levels!r}"
-        )
+    reject_sharded_unit_lifecycle(cls, cls.config.sharding)
 
 
 def reject_sharded_unit_lifecycle(

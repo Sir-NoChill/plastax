@@ -208,7 +208,7 @@ class Prune[GS]:
     Attributes:
         conn: the connection pruning policy, None for none, or `INHERIT`.
         unit: the unit pruning policy, likewise. Requires
-            `Network.unit_capacity`.
+            `Network.config.unit_capacity`.
     """
 
     conn: PruneConnPolicy[GS] | Inherit | None = INHERIT
@@ -230,7 +230,7 @@ class Grow[GS]:
         conn: the connection growth policy, a `ScoreAddConnPolicy` or a
             `ProposeAddConnPolicy`; None for none, or `INHERIT`.
         unit: the unit addition policy, likewise. Requires
-            `Network.unit_capacity`.
+            `Network.config.unit_capacity`.
     """
 
     conn: ScoreAddConnPolicy[GS] | ProposeAddConnPolicy[GS] | Inherit | None = INHERIT

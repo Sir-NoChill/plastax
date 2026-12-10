@@ -84,7 +84,7 @@ class UpdateUnitPolicy[GS](Protocol):
     Runs after the backward pass and before the connection update, so it
     reads this step's forward, loss and backward values and the connection
     update reads its writes. A slot holding no live unit (see
-    `Network.unit_capacity`) is skipped. Under a batched step it runs on every
+    `Network.config.unit_capacity`) is skipped. Under a batched step it runs on every
     sample's unit state, like forward and backward.
 
     Type Args:
@@ -117,7 +117,7 @@ class PruneUnitPolicy[GS](Protocol):
     no live unit is skipped by every later phase. The phase runs every step,
     after the connection update and before connection pruning, and under a
     batched step it runs once on the reduced unit state. It requires
-    `Network.unit_capacity`.
+    `Network.config.unit_capacity`.
 
     Type Args:
         GS: the global state type threaded through the network.
@@ -156,8 +156,8 @@ class AddUnitPolicy[GS](Protocol):
     its fields. The child has no connections until growth adds them, and its
     level is provisional until the next resort recomputes the levels from the
     live edges. The phase runs after connection pruning and before growth,
-    gated by `Network.structural_interval`, and under a batched step it runs
-    once on the reduced unit state. It requires `Network.unit_capacity`.
+    gated by `Network.config.structural_interval`, and under a batched step it runs
+    once on the reduced unit state. It requires `Network.config.unit_capacity`.
 
     Type Args:
         GS: the global state type threaded through the network.

@@ -102,6 +102,14 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 - `px.activations`: `identity`, `relu`, `tanh`, `sigmoid` and `ltu`, each a function
   and the derivative used going back. They are values, so policies made with them
   compare equal.
+- **Breaking:** `px.Config`, a network's configuration, given as
+  `config = px.Config(...)`: `format`, `propagation`, `representation_optimization`,
+  `unit_capacity`, `seed`, `capacity_headroom`, `capacity_align`, `max_levels`,
+  `kahn_max_depth`, `structural_interval` and `sharding`. They are no longer attributes
+  of a network: one written in the class body is refused, naming the configuration.
+  Each value is checked where the `px.Config` is written. `batch_reduction` stays on the
+  network. `representation_optimization=True` and `format=px.Format.DENSE` are refused
+  when the network is built, since neither is built yet.
 - `px.policies.SoftmaxCrossEntropyLossPolicy(axis=)`: the outputs along that axis of
   the shape the topology returns are one group, with a softmax of its own, and the loss
   of a step is the sum over the groups (`logits.reshape(tasks, classes)` with `axis=-1`

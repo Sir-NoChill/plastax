@@ -106,6 +106,124 @@ class ShardSpec:
     num_shards: int
 
 
+def _whole(value: object, least: int) -> bool:
+    """Whether a value is an integer, and no flag, of at least `least`.
+
+    Args:
+        value: The value.
+        least: The least it may be.
+
+    Returns:
+        Whether it is.
+    """
+    return isinstance(value, int) and not isinstance(value, bool) and value >= least
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class Config:
+    """A network's configuration: the plain values that are not policies.
+
+    It is given to a network as `config = px.Config(...)`, by keyword, and a
+    network that gives none has the defaults. Every value is checked here, where
+    it is written. A variant of a network changes what differs with
+    `dataclasses.replace(Base.config, seed=1)`.
+
+    Attributes:
+        format: The format of a layer that is given no hint. `COO` and `CSR` are
+            recorded and change nothing yet; `DENSE` as a network's default is
+            not built yet, and such a network is refused when it is built.
+        propagation: How a step orders the units.
+        representation_optimization: Whether the framework may change formats on
+            its own. Not built yet: a network that asks for it is refused when
+            it is built.
+        unit_capacity: The number of unit slots, or None for exactly as many
+            as the network is built with. A capacity sizes every unit column to
+            that many slots and adds the built-in `PRUNED` column: the built
+            units are live and the slots above them are free. A slot that holds
+            no live unit is skipped by every pass and by connection growth, and
+            keeps its field defaults. Pruning and adding units need one.
+        seed: The seed of the network's own random streams (`plastax.rng`, and
+            `g.seed`): the same seed gives the same draws.
+        capacity_headroom: Extra room for connections in every bucket of a
+            network built from its topology, beyond what its layers are given,
+            as a fraction of that: 0.0 for none, 1.0 for as much again.
+        capacity_align: The number of connection slots a bucket's capacity is
+            rounded up to a multiple of, for a network built from its topology:
+            a power of two.
+        max_levels: The bound on unit levels: a unit added at run time has a
+            level of at most `max_levels - 1`.
+        kahn_max_depth: A bound on the depth of the level computation, or None
+            for none.
+        structural_interval: Unit addition and connection growth run every this
+            many steps (`step % n == 0`). A growth rule's own `trigger` applies
+            as well. Pruning is not gated and runs every step.
+        sharding: How the network is spread over devices (Scheme A), or None
+            for one device. A network built from a topology cannot have one
+            yet.
+    """
+
+    format: Format = Format.AUTO
+    propagation: Propagation = Propagation.TOPOLOGICAL
+    representation_optimization: bool = False
+    unit_capacity: int | None = None
+    seed: int = 0
+    capacity_headroom: float = 0.0
+    capacity_align: int = 1024
+    max_levels: int = 1024
+    kahn_max_depth: int | None = None
+    structural_interval: int = 1
+    sharding: ShardSpec | None = None
+
+    def __post_init__(self) -> None:
+        # Read as objects: the annotations are not enforced for a user's values.
+        given: dict[str, object] = {
+            f.name: getattr(self, f.name) for f in dataclasses.fields(self)
+        }
+
+        def refuse(name: str, wanted: str) -> NoReturn:
+            _refuse(f"px.Config({name}=...) takes {wanted}; got {given[name]!r}")
+
+        if not isinstance(given["format"], Format):
+            refuse("format", "a px.Format, such as px.Format.AUTO")
+        if not isinstance(given["propagation"], Propagation):
+            refuse("propagation", "a px.Propagation, such as px.Propagation.PIPELINE")
+        if not isinstance(given["representation_optimization"], bool):
+            refuse("representation_optimization", "True or False")
+        capacity = given["unit_capacity"]
+        if capacity is not None and not _whole(capacity, 1):
+            refuse(
+                "unit_capacity", "None or a number of units, an integer of at least 1"
+            )
+        if not _whole(given["seed"], -(2**63)):
+            refuse("seed", "an integer")
+        headroom = given["capacity_headroom"]
+        if (
+            isinstance(headroom, bool)
+            or not isinstance(headroom, int | float)
+            or headroom < 0
+        ):
+            refuse(
+                "capacity_headroom", "a fraction of extra room, a number of at least 0"
+            )
+        align = given["capacity_align"]
+        if not _whole(align, 1) or (isinstance(align, int) and align & (align - 1)):
+            refuse(
+                "capacity_align",
+                "the number of slots a bucket is rounded up to a multiple of, a "
+                "power of two such as 1024",
+            )
+        if not _whole(given["max_levels"], 2):
+            refuse("max_levels", "a number of levels, an integer of at least 2")
+        depth = given["kahn_max_depth"]
+        if depth is not None and not _whole(depth, 1):
+            refuse("kahn_max_depth", "None or an integer of at least 1")
+        if not _whole(given["structural_interval"], 1):
+            refuse("structural_interval", "a number of steps, an integer of at least 1")
+        sharding = given["sharding"]
+        if sharding is not None and not isinstance(sharding, ShardSpec):
+            refuse("sharding", "None or a px.ShardSpec")
+
+
 type _Default = bool | int | float | complex | np.generic
 """What a field's default may be written as."""
 

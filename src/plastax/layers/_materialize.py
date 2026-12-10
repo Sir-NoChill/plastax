@@ -150,7 +150,7 @@ def _check_sharing[GS](
             two units and so keeps no layout.
     """
     block = next(b for b in record.blocks if b.weight_shape is not None)
-    if net.sharding is not None:
+    if net.config.sharding is not None:
         raise BuildError(
             f"block {_name(block)} shares weights between its connections and "
             f"{net.__name__} is sharded. The store of shared weights is not "
@@ -352,7 +352,7 @@ def _spans[GS](
             )
         return None
 
-    if counted and net.propagation is not Propagation.PIPELINE:
+    if counted and net.config.propagation is not Propagation.PIPELINE:
         # A run of slots is in one bucket, and a bucket holds the connections
         # whose sources are on one level.
         levels = topo.initial_levels(
@@ -406,7 +406,7 @@ def _check_growth[GS](
     """
     if not growing(record):
         return
-    if net.propagation is Propagation.PIPELINE:
+    if net.config.propagation is Propagation.PIPELINE:
         # One bucket, and no order between the units to keep.
         check_growing_levels(record, None)
         return
@@ -467,11 +467,11 @@ def _check_dense(record: Record, net: type[Network[Any]]) -> None:
 
     rows = "Leave the hint out, and the layer is stored as connection rows"
     first = dense[0][1]
-    if net.propagation is Propagation.PIPELINE:
+    if net.config.propagation is Propagation.PIPELINE:
         raise refuse(
             first, "a dense layer under pipeline propagation is not built yet", rows
         )
-    if net.sharding is not None:
+    if net.config.sharding is not None:
         raise refuse(first, "a dense layer is not run sharded", rows)
     for growth, what in (
         (resolved.grow_conn, "grows connections between any two units"),
@@ -951,7 +951,7 @@ def materialize[GS](
             sources. Also if the loss has an `axis` the shape of the outputs
             does not have, or the topology returns several handles.
     """
-    refuse_sharded_layers(net.sharding, True, net.__name__)
+    refuse_sharded_layers(net.config.sharding, True, net.__name__)
     _check_dense(record, net)
     if record.blocks:
         src = np.concatenate([block.src for block in record.blocks])

@@ -31,7 +31,11 @@ from plastax._types import (
     UnitField,
 )
 from plastax.distributed import _addressable_window, _place, _shardings_for_spec
-from plastax.network import Network, reject_sharded_unit_lifecycle
+from plastax.network import (
+    Network,
+    refuse_what_is_not_built,
+    reject_sharded_unit_lifecycle,
+)
 from plastax.state import Columns, Layout, NetworkState, NetworkStatic, Run
 from plastax.topology import Topology
 
@@ -113,6 +117,7 @@ class NetworkBuilder[GS]:
     """
 
     def __init__(self, net: type[Network[GS]], globals_: GS) -> None:
+        refuse_what_is_not_built(net)
         self.net = net
         self.globals_ = globals_
         # PRUNED (unit-slot liveness) exists only when the net declares a
@@ -120,7 +125,7 @@ class NetworkBuilder[GS]:
         self._unit_fields: tuple[UnitField[np.generic], ...] = (
             ACTIVATION,
             LEVEL,
-            *((PRUNED,) if net.unit_capacity is not None else ()),
+            *((PRUNED,) if net.config.unit_capacity is not None else ()),
             *net.fields()[0],
         )
         self._conn_fields: tuple[ConnField[np.generic], ...] = (
@@ -238,7 +243,7 @@ class NetworkBuilder[GS]:
         Args:
             net: The network type to build.
             num_units: The built unit count; ids must fall in
-                ``[0, num_units)``. A net declaring `Network.unit_capacity`
+                ``[0, num_units)``. A net declaring `Network.config.unit_capacity`
                 gets that many slots, the ones above `num_units` free.
             from_ids: ``(E,)`` source unit ids.
             to_ids: ``(E,)`` destination unit ids (parallel to ``from_ids``).
@@ -535,11 +540,11 @@ class NetworkBuilder[GS]:
         its own capacity-axis band per bucket and assembles a global
         ``jax.Array`` (conns sharded, units/globals/needs_resort replicated) --
         byte-identical to the full state, without any process holding the whole
-        arena. `sharding` overrides ``net.sharding`` when given.
+        arena. `sharding` overrides ``net.config.sharding`` when given.
 
         Args:
             num_units: The built unit count (unit slots above it, up to
-                ``net.unit_capacity``, are free).
+                ``net.config.unit_capacity``, are free).
             src_arr: (E,) int32 source ids in insertion order.
             dst_arr: (E,) int32 destination ids (parallel to src_arr).
             conn_columns: Settable conn field name -> (E,) values.
@@ -552,7 +557,7 @@ class NetworkBuilder[GS]:
                 = power of two).
             sharding: Scheme-A ShardSpec for per-shard distributed assembly, or
                 None to build a single-device state (falling back to
-                ``net.sharding``).
+                ``net.config.sharding``).
             blocks: The blocks the edges are made of (see `from_edges`), or
                 None for one sort over each whole bucket and no layout.
             order_edges: Further edges that order the units and are not
@@ -571,7 +576,7 @@ class NetworkBuilder[GS]:
             NotImplementedError: The network declares `prune_unit` or
                 `add_unit` and is built sharded.
         """
-        capacity = self.net.unit_capacity
+        capacity = self.net.config.unit_capacity
         num_slots = num_units if capacity is None else capacity
         if num_slots < num_units:
             raise ValueError(
@@ -610,12 +615,12 @@ class NetworkBuilder[GS]:
         levels = topo.initial_levels(
             num_units,
             edges,
-            allow_cycles=self.net.propagation is Propagation.PIPELINE,
+            allow_cycles=self.net.config.propagation is Propagation.PIPELINE,
             input_ids=tuple(input_ids),
         )
 
-        # sharding overrides net.sharding when given; None -> single device.
-        effective = sharding if sharding is not None else self.net.sharding
+        # sharding overrides net.config.sharding when given; None -> single device.
+        effective = sharding if sharding is not None else self.net.config.sharding
         reject_sharded_unit_lifecycle(self.net, effective)
         conn_sharding: NamedSharding | None = None
         repl_sharding: NamedSharding | None = None
@@ -651,7 +656,7 @@ class NetworkBuilder[GS]:
                 else _place(host, repl_sharding, (num_slots,))
             )
 
-        if self.net.propagation is Propagation.PIPELINE:
+        if self.net.config.propagation is Propagation.PIPELINE:
             # Single flat arena: every conn lands in bucket 0 regardless of
             # source level.
             bucket_of_conn = np.zeros_like(src_arr)
@@ -786,7 +791,7 @@ class NetworkBuilder[GS]:
 
         # PIPELINE's single bucket holds every live edge first (or, with
         # blocks, every run), so its never-used tail starts right after them.
-        tail = used_total if self.net.propagation is Propagation.PIPELINE else 0
+        tail = used_total if self.net.config.propagation is Propagation.PIPELINE else 0
         if repl_sharding is None:
             globals_out: GS = self.globals_
             needs_resort = jnp.bool_(False)
@@ -804,17 +809,17 @@ class NetworkBuilder[GS]:
 
         static = NetworkStatic(
             num_units=num_slots,
-            propagation=self.net.propagation,
+            propagation=self.net.config.propagation,
             unit_fields=self._unit_fields,
             conn_fields=self._conn_fields,
             level_capacities=tuple(level_capacities),
-            kahn_max_depth=self.net.kahn_max_depth,
+            kahn_max_depth=self.net.config.kahn_max_depth,
             input_ids=input_ids,
             output_ids=output_ids,
             sharding=effective,
             capacity_headroom=capacity_headroom,
             capacity_align=capacity_align,
-            seed=self.net.seed,
+            seed=self.net.config.seed,
             deepest_grows=deepest_grows,
             layout=(
                 None

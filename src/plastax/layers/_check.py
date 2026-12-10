@@ -219,7 +219,7 @@ class _Tracer:
         units = (
             ACTIVATION,
             LEVEL,
-            *((PRUNED,) if net.unit_capacity is not None else ()),
+            *((PRUNED,) if net.config.unit_capacity is not None else ()),
             *unit_fields,
         )
         conns = (FROM_ID, TO_ID, DEAD, WEIGHT, *conn_fields)

@@ -92,7 +92,7 @@ def globals[T](cls: type[T]) -> type[T]:  # noqa: A001 - the name users write
 
     - `step`: how many steps the network has completed, an int32. A policy
       called during a step reads the number completed before it.
-    - `seed`: the network's seed, `Network.seed`, a Python int.
+    - `seed`: the network's seed, `Network.config.seed`, a Python int.
 
     The class is frozen. Global state is read-only to every policy but a
     `ResetGlobalPolicy`, which returns a new one (`dataclasses.replace`).

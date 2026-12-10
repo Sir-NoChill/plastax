@@ -21,7 +21,7 @@ the implementation never needs 64-bit arrays.
 3. A proposal site is addressed by ``(network_seed, step, stream,
    proposer_key, j)``:
 
-   - ``network_seed``: ``Network.seed``, 64-bit.
+   - ``network_seed``: ``Network.config.seed``, 64-bit.
    - ``step``: the framework step counter (``NetworkState.step``), 32-bit.
    - ``stream``: the phase stream id, 8-bit; growth draws on stream 1.
    - ``proposer_key``: one uint32 word for the proposing entity: the unit id
@@ -215,7 +215,7 @@ class Rng:
         """Build the Rng of one proposal site.
 
         Args:
-            network_seed: ``Network.seed`` (64-bit, a static Python int).
+            network_seed: ``Network.config.seed`` (64-bit, a static Python int).
             step: the framework step counter (``NetworkState.step``).
             stream: the phase stream id (static; growth is stream 1).
             proposer_key: the proposing entity's key word (unit id,

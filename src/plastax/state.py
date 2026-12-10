@@ -269,7 +269,7 @@ class NetworkStatic:
 
     Attributes:
         num_units: number of unit slots: the unit count, or the network's
-            unit capacity when it declares one (`Network.unit_capacity`).
+            unit capacity when it declares one (`Network.config.unit_capacity`).
         propagation: propagation mode used to advance the network.
         unit_fields: field specs defining the unit column layout.
         conn_fields: field specs defining the connection column layout.
@@ -286,7 +286,7 @@ class NetworkStatic:
         capacity_align: the capacity rounding for that sizing: None for a
             power of two, an int for a multiple of it (topo.capacity_policy).
         seed: the network seed keying the framework's counter-based RNG
-            (`plastax.rng`), copied from `Network.seed` at build time.
+            (`plastax.rng`), copied from `Network.config.seed` at build time.
         deepest_grows: whether the TOPOLOGICAL bucket list includes a bucket
             for the deepest unit level. Set when the net declares a growth
             rule: a forward DAG never sources an edge at its deepest level,

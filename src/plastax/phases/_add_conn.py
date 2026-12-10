@@ -120,7 +120,7 @@ def build_add_conn_phase[GS](
     (e.g. a non-deeper edge) -- so a bucket with more free slots than
     finite-scored candidates leaves the surplus empty rather than
     back-filling with vetoed edges. With a unit capacity
-    (`Network.unit_capacity`), both endpoints must be live units: a slot
+    (`Network.config.unit_capacity`), both endpoints must be live units: a slot
     holding none is never a candidate, a proposer, or shortlisted.
 
     The slot claim depends on the propagation model. TOPOLOGICAL claims in
@@ -180,7 +180,7 @@ def build_add_conn_phase[GS](
     num_units = static.num_units
     num_buckets = len(static.level_capacities)
     max_level_gap = int(getattr(ac, "max_level_gap", 1))
-    is_pipeline = net.propagation is Propagation.PIPELINE
+    is_pipeline = net.config.propagation is Propagation.PIPELINE
 
     # Scheme-A sharding: the conn arena is split across `num_shards` devices on
     # its capacity axis, so the slot claim below runs over each shard's own
@@ -713,7 +713,7 @@ def build_add_conn_phase[GS](
             levels=(jnp.zeros((k,), jnp.int32),) * num_buckets,
         )
 
-    interval = int(getattr(net, "structural_interval", 1))
+    interval = int(net.config.structural_interval)
     gated: Callable[
         [NetworkState[GS], StepInputs], tuple[NetworkState[GS], GrowthRemainder]
     ]
@@ -802,7 +802,7 @@ def build_growth_retry[GS](
     """
     shard_axis = shard_axis_of(static)
     num_shards = static.sharding.num_shards if static.sharding is not None else 1
-    is_pipeline = net.propagation is Propagation.PIPELINE
+    is_pipeline = net.config.propagation is Propagation.PIPELINE
 
     def retry(
         state: NetworkState[GS], remainder: GrowthRemainder

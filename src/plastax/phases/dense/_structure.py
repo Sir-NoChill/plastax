@@ -193,7 +193,7 @@ def build_grow_dense_phase[GS](
     # The growth of the layers on rows runs before this phase and writes the
     # step's count. With none, the count starts here.
     after_rows = bool(every.grow_conn)
-    interval = int(getattr(net, "structural_interval", 1))
+    interval = int(net.config.structural_interval)
 
     def grow_dense_phase(
         state: NetworkState[GS], inputs: StepInputs

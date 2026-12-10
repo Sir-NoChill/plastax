@@ -234,7 +234,7 @@ def make_step[GS](
             )
         if batch_size < 1:
             raise ValueError(f"make_step: batch_size must be >= 1, got {batch_size}")
-        if net.propagation is Propagation.PIPELINE:
+        if net.config.propagation is Propagation.PIPELINE:
             raise ValueError(
                 "make_step: batch_size is for TOPOLOGICAL (feed-forward) nets; a "
                 "PIPELINE net carries per-sample recurrent state between steps"

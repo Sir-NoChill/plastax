@@ -342,7 +342,7 @@ def build_layer_growth_phase[GS](
         grows (`phase_scopes(net, static).grow_conn` is not empty).
     """
     scopes = phase_scopes(net, static).grow_conn
-    interval = int(getattr(net, "structural_interval", 1))
+    interval = int(net.config.structural_interval)
 
     def layer_growth_phase(
         state: NetworkState[GS], inputs: StepInputs

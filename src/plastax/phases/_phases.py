@@ -119,7 +119,7 @@ def per_sample_written_fields[GS](
 
 
 def build_forward_phase[GS](net: type[Network[GS]], static: NetworkStatic) -> Phase[GS]:
-    if net.propagation is Propagation.PIPELINE:
+    if net.config.propagation is Propagation.PIPELINE:
         # level_capacities is a 1-tuple -- the single flat bucket is
         # state.conns[0]: no level structure, one hop per step, every unit
         # but the inputs written. An input keeps what the step's input
@@ -197,7 +197,7 @@ def _build_forward_topological_phase[GS](
 def build_backward_phase[GS](
     net: type[Network[GS]], static: NetworkStatic
 ) -> Phase[GS]:
-    if net.propagation is Propagation.PIPELINE:
+    if net.config.propagation is Propagation.PIPELINE:
         # No level structure, one flat bucket, every unit Applied
         # unconditionally, inputs included.
         pass_ = phase_scopes(net, static).backward
@@ -575,8 +575,8 @@ def build_add_unit_phase[GS](
     au = net.resolved().grow_unit
     assert au is not None  # build_phases only calls this when set
     num_units = static.num_units
-    max_level = int(net.max_levels) - 1
-    interval = int(getattr(net, "structural_interval", 1))
+    max_level = int(net.config.max_levels) - 1
+    interval = int(net.config.structural_interval)
     defaults = {
         spec.name: np.asarray(spec.default, dtype=spec.dtype)
         for spec in static.unit_fields

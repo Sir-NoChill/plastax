@@ -924,7 +924,7 @@ def build_fused_forward_prune_phase[GS](
     fc, fu = net.forward.halves()
     num_units = static.num_units
     num_levels = len(static.level_capacities)
-    pipeline = net.propagation is Propagation.PIPELINE
+    pipeline = net.config.propagation is Propagation.PIPELINE
     accumulate = build_forward_accumulate(
         fc,
         fu,

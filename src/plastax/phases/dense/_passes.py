@@ -21,6 +21,7 @@ from plastax._types import (
     UnitIdx,
 )
 from plastax.network import Network
+from plastax.policies._loss import group_positions, whole_output_loss
 from plastax.state import (
     Columns,
     DenseBlock,
@@ -494,6 +495,11 @@ def _dense_loss(
     ids = static.output_ids
     output_ids = jnp.asarray(ids, dtype=jnp.int32)
     seed_name = loss.seed_field.name
+    # A loss with an axis is called once for each group of outputs along it. A
+    # group's ids are not the ids of a whole run, so it reads the columns.
+    calculate_loss = whole_output_loss(
+        loss, group_positions(loss, len(ids), static.output_shape, net.__name__)
+    )
     names = [spec.name for spec in static.unit_fields]
     spans = list(zip(runs.bounds[:-1], runs.bounds[1:], strict=True))
     consecutive = len(ids) > 0 and tuple(ids) == tuple(range(ids[0], ids[-1] + 1))
@@ -506,13 +512,13 @@ def _dense_loss(
     def calculate(parts: _Split, targets: jax.Array, g: Any) -> jax.Array:
         whole = _Joined(parts)
         if place is None:
-            value, seed = loss.calculate_loss(UnitView(whole), output_ids, targets, g)
+            value, seed = calculate_loss(UnitView(whole), output_ids, targets, g)
             column = dense.set_at(whole[seed_name], ids, seed)
             parts[seed_name] = dense.split(column, runs)
             return value
         own = {name: parts[name][place] for name in names}
         view = OwnRowUnitView(whole, _index=output_ids, _row=own)
-        value, seed = loss.calculate_loss(view, output_ids, targets, g)
+        value, seed = calculate_loss(view, output_ids, targets, g)
         held = parts[seed_name]
         parts[seed_name] = (
             *held[:place],

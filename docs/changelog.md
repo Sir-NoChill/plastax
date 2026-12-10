@@ -102,6 +102,12 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 - `px.activations`: `identity`, `relu`, `tanh`, `sigmoid` and `ltu`, each a function
   and the derivative used going back. They are values, so policies made with them
   compare equal.
+- `px.policies.SoftmaxCrossEntropyLossPolicy(axis=)`: the outputs along that axis of
+  the shape the topology returns are one group, with a softmax of its own, and the loss
+  of a step is the sum over the groups (`logits.reshape(tasks, classes)` with `axis=-1`
+  is one softmax for each task). With no axis every output is one group, as before. Any
+  loss that declares `axis` is called once for each group. An axis the outputs' shape
+  does not have is refused when the network is built.
 - An activation gives a layer's units their two unit halves: by keyword,
   `px.layers.Dense(64, **relu.policies())`, or on the handle the layer returns,
   `relu(self.fc(x))`, which make the same network. On a handle it is refused for part

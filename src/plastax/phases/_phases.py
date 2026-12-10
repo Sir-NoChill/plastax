@@ -28,6 +28,7 @@ from plastax._types import (
 )
 from plastax.network import Network
 from plastax.policies._conn import prunes_per_weight
+from plastax.policies._loss import group_positions, whole_output_loss
 from plastax.state import (
     Columns,
     NetworkState,
@@ -295,6 +296,13 @@ def build_loss_phase[GS](net: type[Network[GS]], static: NetworkStatic) -> Phase
     # output units).
     output_ids = jnp.asarray(static.output_ids, dtype=jnp.int32)
     seed_name = loss.seed_field.name
+    # A loss with an axis is called once for each group of outputs along it.
+    calculate_loss = whole_output_loss(
+        loss,
+        group_positions(
+            loss, len(static.output_ids), static.output_shape, net.__name__
+        ),
+    )
 
     def loss_phase(
         state: NetworkState[GS], inputs: StepInputs
@@ -302,7 +310,7 @@ def build_loss_phase[GS](net: type[Network[GS]], static: NetworkStatic) -> Phase
         # StepInputs.targets is None only when net.loss is None (`StepInputs`
         # docstring); build_phases only reaches here when net.loss is set.
         assert inputs.targets is not None
-        value, seed = loss.calculate_loss(
+        value, seed = calculate_loss(
             UnitView(state.units), output_ids, inputs.targets, state.globals_
         )
         units = dict(state.units)

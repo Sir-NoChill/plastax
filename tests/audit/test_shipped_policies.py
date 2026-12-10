@@ -437,3 +437,125 @@ def test_an_activation_is_not_applied_to_the_inputs() -> None:
 def test_an_activation_is_applied_to_a_handle_and_nothing_else() -> None:
     with pytest.raises(TypeError, match="a handle"):
         relu(np.zeros(3, np.float32))  # type: ignore[arg-type]
+
+
+# --------------------------------------------------------------------------- #
+# A loss over groups of outputs: `axis=`
+# --------------------------------------------------------------------------- #
+# 4 inputs -> 6 units, returned as a (2, 3) grid. With `axis=-1` each row is a group
+# with a softmax of its own, with `axis=0` each column, and with no axis the six
+# outputs are one group. The loss of a step is the sum over its groups.
+V6 = (np.arange(24, dtype=np.float32).reshape(6, 4) - 11.0) / 20.0
+GRID_T = np.array([[0.2, 0.5, 0.3], [0.6, 0.1, 0.3]], np.float32)
+GRID_T_B = np.array([[0.1, 0.1, 0.8], [0.5, 0.4, 0.1]], np.float32)
+
+
+def distributions(t: np.ndarray, axis: int | None) -> np.ndarray:
+    """`t` scaled to sum to 1 in each group: the loss is given distributions."""
+    return t / t.sum(axis=axis, keepdims=True)
+
+
+class Grid(pxl.Module):
+    """One layer of six units, returned in `shape`, or as `parts` handles."""
+
+    def __init__(
+        self, shape: tuple[int, ...] = (2, 3), hint: px.Hint | None = None
+    ) -> None:
+        self.shape = shape
+        self.hint = hint
+
+    def setup(self) -> None:
+        self.fc = nets.dense(V6, hint=self.hint)
+
+    def __call__(self, x: pxl.Units) -> pxl.Units:
+        return self.fc(x).reshape(self.shape)
+
+
+def grouped(topology: pxl.Module, axis: int | None) -> type[px.Network[Any]]:
+    """A network of shipped policies whose loss is a softmax along `axis`."""
+    out = P.SumThenActivate()
+    attributes = {
+        "topology": topology,
+        "input_shape": (4,),
+        "forward": P.Forward(conn=P.WeightedSum(), unit=out),
+        "backward": P.Backward(
+            conn=P.WeightedSumBackward(), unit=P.ActivationBackward(pre=out.pre)
+        ),
+        "loss": P.SoftmaxCrossEntropyLossPolicy(axis=axis),
+        "optimizer": px.optim.sgd(LR, P.GRAD),
+        "batch_reduction": P.MeanFloatFirstRest(),
+    }
+    return type("Net", (px.Network,), attributes)
+
+
+def grouped_loss(w: Any, x: Any, t: Any, axis: int | None) -> jax.Array:
+    """The same loss written out: the cross-entropy of each group, summed."""
+    logits = (w @ x).reshape(2, 3)
+    return -jnp.sum(t * jax.nn.log_softmax(logits, axis=axis))
+
+
+@pytest.mark.parametrize("batch", [None, 2])
+@pytest.mark.parametrize("hint", [None, DENSE], ids=["rows", "dense"])
+@pytest.mark.parametrize("axis", [-1, 0, 1, None])
+def test_a_loss_with_an_axis_is_one_softmax_for_each_group_along_it(
+    axis: int | None, hint: px.Hint | None, batch: int | None
+) -> None:
+    net = grouped(Grid(hint=hint), axis)
+    t, t_b = distributions(GRID_T, axis), distributions(GRID_T_B, axis)
+    if batch is None:
+        xs, ts = X4[None], t[None]
+        run = nets.Run(net).step(X4, t, STEPS)
+    else:
+        xs, ts = np.stack([X4, X4_B]), np.stack([t, t_b])
+        run = nets.Run(net, batch=batch).step(xs, ts, STEPS)
+
+    def mean_loss(w: Any) -> jax.Array:
+        return jnp.mean(jax.vmap(lambda x, t: grouped_loss(w, x, t, axis))(xs, ts))
+
+    w = jnp.asarray(V6)
+    first = float(mean_loss(w))
+    for _ in range(STEPS):
+        w = w - LR * jax.grad(mean_loss)(w)
+
+    np.testing.assert_allclose(run.losses[0], first, rtol=1e-5)
+    np.testing.assert_allclose(run.layer("fc")["weight"], w, rtol=1e-4, atol=1e-6)
+
+
+def test_the_groups_of_a_loss_differ_from_one_group_of_every_output() -> None:
+    t = distributions(GRID_T, -1)
+    by_row = nets.Run(grouped(Grid(), -1)).step(X4, t)
+    as_one = nets.Run(grouped(Grid(), None)).step(X4, t / 2.0)
+
+    assert not np.isclose(by_row.losses[0], as_one.losses[0])
+    # A group's seeds sum to the softmax's 1 less its targets' 1.
+    seed = by_row.units("fc", P.SEED).reshape(2, 3)
+    np.testing.assert_allclose(seed.sum(axis=-1), 0.0, atol=1e-6)
+
+
+# (the topology, the loss's axis, what the message says)
+NO_SUCH_AXIS: dict[str, tuple[Callable[[], pxl.Module], int, str]] = {
+    "an_axis_past_the_last": (Grid, 2, r"axis=2.*shape \(2, 3\)"),
+    "an_axis_before_the_first": (Grid, -3, r"axis=-3.*shape \(2, 3\)"),
+    "an_axis_of_flat_outputs": (lambda: Grid((6,)), 1, r"axis=1.*shape \(6,\)"),
+}
+
+
+@pytest.mark.parametrize(
+    ("topology", "axis", "message"), NO_SUCH_AXIS.values(), ids=NO_SUCH_AXIS.keys()
+)
+def test_a_loss_axis_the_outputs_do_not_have_is_refused_when_the_network_is_built(
+    topology: Callable[[], pxl.Module], axis: int, message: str
+) -> None:
+    with pytest.raises(pxl.BuildError, match=message):
+        grouped(topology(), axis).build(nets.KEY)
+
+
+def test_a_loss_axis_is_refused_for_outputs_that_have_no_shape() -> None:
+    # A topology that returns several handles is refused before its loss is read,
+    # so outputs with no shape are those of a network built without a topology.
+    from plastax.policies._loss import group_positions
+
+    loss = P.SoftmaxCrossEntropyLossPolicy(axis=-1)
+
+    with pytest.raises(pxl.BuildError, match="the outputs have no shape"):
+        group_positions(loss, 6, None, "Net")

@@ -50,6 +50,7 @@ from plastax.layers._resolve import resolve
 from plastax.layers._scope import _receiving_groups
 from plastax.network import Network
 from plastax.policies import MaxPoolBackward
+from plastax.policies._loss import group_positions
 from plastax.state import (
     Convolution,
     DenseBlock,
@@ -947,7 +948,8 @@ def materialize[GS](
             `_check_dense`), or its sources are on several levels. Also if a
             layer given a growth rule has no connections, sources on several
             levels, or a destination that is not on a deeper level than its
-            sources.
+            sources. Also if the loss has an `axis` the shape of the outputs
+            does not have, or the topology returns several handles.
     """
     refuse_sharded_layers(net.sharding, True, net.__name__)
     _check_dense(record, net)
@@ -1123,4 +1125,13 @@ def materialize[GS](
     )
     if shared_weights is not None:
         state = _with_weight_fields(record, net, static, state)
+    if net.loss is not None:
+        # Refused here, when the network is built, and not at its first step.
+        group_positions(
+            net.loss,
+            len(static.output_ids),
+            static.output_shape,
+            net.__name__,
+            no_shape=f"its topology returns {len(returned)} handles",
+        )
     return static, state

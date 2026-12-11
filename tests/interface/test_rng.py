@@ -195,7 +195,9 @@ def test_two_methods_of_one_policy_get_the_same_stream() -> None:
             input_shape=(4,),
             optimizer=None,
             update=px.policies.Update(conn=update),
-        )
+        ),
+        # A policy that draws needs the seed and the step the framework keeps.
+        globals=px.Globals(),
     )
     r.step(X, np.zeros(8, f32))
 

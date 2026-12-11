@@ -29,7 +29,9 @@ def pooled(grid: np.ndarray, targets: np.ndarray | None = None) -> tuple[Any, An
     def call(m: Any, x: Any) -> Any:
         return m.pool(m.pre(x).bind(cells).reshape(4, 4, 1)).flatten()
 
-    model = support.topology(call, pre=pre, pool=px.layers.MaxPool(2))
+    model = support.topology(
+        call, pre=pre, pool=px.layers.MaxPool(2, grad=px.policies.GRAD)
+    )
     r = support.Runner(support.network(model, input_shape=(16,)))
     targets = np.zeros(4, np.float32) if targets is None else targets
     result = r.step(grid.reshape(-1).astype(np.float32), targets)
@@ -86,7 +88,9 @@ def test_pooling_over_channels_keeps_them_apart() -> None:
     x = np.zeros((2, 2, 2), np.float32)
     x[..., 0] = [[1, 2], [3, 4]]
     x[..., 1] = [[-1, -5], [-2, -3]]
-    model = support.topology(lambda m, x: m.pool(x), pool=px.layers.MaxPool(2))
+    model = support.topology(
+        lambda m, x: m.pool(x), pool=px.layers.MaxPool(2, grad=px.policies.GRAD)
+    )
     out = support.Runner(support.network(model, input_shape=x.shape)).predict(x).outputs
 
     support.close(out, np.array([[[4.0, -1.0]]], np.float32))

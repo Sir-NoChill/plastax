@@ -78,7 +78,7 @@ class _Net(px.Network[None]):
     forward = _SumForward()
     loss = _IdSensitiveLoss()
     extra_unit_fields = (LossGrad,)
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def _fan_out_net(
@@ -174,7 +174,7 @@ class _SoftmaxNet(px.Network[None]):
     forward = _SumForward()
     loss = px.policies.SoftmaxCrossEntropyLossPolicy(LossGrad)
     extra_unit_fields = (LossGrad,)
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def test_softmax_cross_entropy_is_stable_for_overflowing_logits() -> None:

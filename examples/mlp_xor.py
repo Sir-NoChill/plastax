@@ -152,7 +152,7 @@ def make_net(optimizer: px.optim.Optimizer, *, train: bool) -> type[px.Network[N
             loss = MSELoss()
             optimizer = _optimizer
             extra_unit_fields = (GradPreAct, LossGrad)
-            propagation = px.Propagation.TOPOLOGICAL
+            config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
         return _XorNet
 
@@ -160,7 +160,7 @@ def make_net(optimizer: px.optim.Optimizer, *, train: bool) -> type[px.Network[N
         forward = SigmoidForward()
         extra_unit_fields = (GradPreAct, LossGrad)
         extra_conn_fields = _optimizer.conn_fields
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
     return _XorNetEval
 

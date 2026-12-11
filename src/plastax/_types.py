@@ -45,6 +45,21 @@ class Propagation(enum.Enum):
     PIPELINE = "pipeline"
 
 
+class Phases(enum.Enum):
+    """Which phases a step made by `make_step` runs.
+
+    Attributes:
+        ALL: Every phase the network has, in order. The default.
+        FORWARD: The forward policies alone. The step returns the outputs and
+            the state as the forward pass left it, runs no loss, backward
+            pass, update or structural change, and does not count as a step:
+            `state.step` is not advanced.
+    """
+
+    ALL = "all"
+    FORWARD = "forward"
+
+
 class Capacity(enum.Enum):
     """How many slots a block of connections is given, where a count is not.
 

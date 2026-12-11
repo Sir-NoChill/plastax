@@ -98,6 +98,68 @@ def test_outputs_are_the_forward_pass_in_the_shape_the_topology_returned() -> No
 
 
 # --------------------------------------------------------------------------- #
+# Forward-only runs
+# --------------------------------------------------------------------------- #
+def hidden_activations(driver: px.Driver[None]) -> np.ndarray:
+    """What the four hidden units of `Linear` hold: units 3 to 6."""
+    return np.asarray(px.inspect.unit_field(Linear, driver, px.ACTIVATION))[3:7]
+
+
+def test_predict_returns_the_outputs_and_leaves_the_state_as_it_was() -> None:
+    x = RNG.normal(size=3).astype(f32)
+    driver = Linear.init(KEY)
+    before = hidden_activations(driver)
+
+    outputs = driver.predict(inputs_of(x))
+
+    assert outputs.shape == (2,)
+    np.testing.assert_allclose(outputs, W2 @ (W1 @ x), rtol=1e-5)
+    np.testing.assert_array_equal(hidden_activations(driver), before)
+    assert int(driver.state.step) == 0
+
+
+def test_predict_with_keep_keeps_what_the_forward_policies_wrote() -> None:
+    x = RNG.normal(size=3).astype(f32)
+    driver = Linear.init(KEY)
+
+    driver.predict(inputs_of(x), keep=True)
+
+    np.testing.assert_allclose(hidden_activations(driver), W1 @ x, rtol=1e-5)
+    assert int(driver.state.step) == 0, "a prediction is not a step"
+
+
+def test_a_driver_steps_after_a_prediction_as_it_would_have_without_it() -> None:
+    x = RNG.normal(size=3).astype(f32)
+    driver = Linear.init(KEY)
+
+    driver.predict(inputs_of(x))
+    result = driver.step(inputs_of(x), outputs=True)
+
+    np.testing.assert_allclose(result.outputs, W2 @ (W1 @ x), rtol=1e-5)
+    assert int(driver.state.step) == 1
+
+
+def test_a_forward_only_step_does_not_consume_the_state_it_is_given() -> None:
+    x = RNG.normal(size=3).astype(f32)
+    static, state = Linear.build(KEY)
+    forward = px.make_step(Linear, static, phases=px.Phases.FORWARD)
+
+    first = forward(state, inputs_of(x))
+    second = forward(state, inputs_of(2 * x))
+
+    np.testing.assert_allclose(first.outputs, W2 @ (W1 @ x), rtol=1e-5)
+    np.testing.assert_allclose(second.outputs, 2 * (W2 @ (W1 @ x)), rtol=1e-5)
+    assert int(first.state.step) == 0
+
+
+def test_a_batched_forward_only_step_is_not_available_yet() -> None:
+    static, _ = Linear.build(KEY)
+
+    with pytest.raises(NotImplementedError, match="Phases.FORWARD"):
+        px.make_step(Linear, static, phases=px.Phases.FORWARD, batch_size=2)
+
+
+# --------------------------------------------------------------------------- #
 # A network that outgrows its storage
 # --------------------------------------------------------------------------- #
 WIDE1 = RNG.normal(size=(8, 8)).astype(f32)

@@ -17,6 +17,7 @@ interface is decided, only this file changes.
 
 from __future__ import annotations
 
+import types
 from collections.abc import Callable
 from typing import Any
 
@@ -127,13 +128,13 @@ class Runner:
         return self.driver.step(given, outputs=True)
 
     def predict(self, inputs: Any, *, keep: bool = False) -> Any:
-        """Run the forward policies only. Keeps what they wrote only when `keep`."""
-        writes = px.Writes.KEEP if keep else px.Writes.DISCARD
-        forward = px.make_step(self.net, phases=px.Phases.FORWARD, writes=writes)
-        result = forward(self.state, px.StepInputs(inputs=inputs))
-        if keep:
-            self.state = result.state
-        return result
+        """Run the forward policies only. Keeps what they wrote only when `keep`.
+
+        The outputs are returned as `.outputs`, so that a test reads them from this as
+        it does from `step`.
+        """
+        given = px.StepInputs(inputs=jnp.asarray(inputs), targets=None)
+        return types.SimpleNamespace(outputs=self.driver.predict(given, keep=keep))
 
     # ---- Reading state (the only uses of `px.inspect`) ----
     def field(self, field: Any, ref: Any) -> np.ndarray:

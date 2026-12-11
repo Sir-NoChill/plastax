@@ -102,6 +102,12 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 - `px.activations`: `identity`, `relu`, `tanh`, `sigmoid` and `ltu`, each a function
   and the derivative used going back. They are values, so policies made with them
   compare equal.
+- `driver.predict(inputs, keep=False)` runs the forward policies alone and returns the
+  outputs. The driver's state is as it was unless `keep=True`, which keeps what the
+  forward policies wrote. No other phase runs and the step counter does not advance.
+  On the functional layer it is `px.make_step(Net, static, phases=px.Phases.FORWARD)`,
+  a step that does not donate its state; `px.Phases` is exported. A batched
+  forward-only step is refused.
 - **Breaking:** a layer's growth rule names no proposer. Given to a layer or a pool as
   `grow=`, a `ProposeAddConnPolicy` says `candidates` (how many it proposes in a step)
   and writes `propose(self, u, where, j, g)`; a candidate's random numbers are

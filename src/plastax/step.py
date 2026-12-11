@@ -20,7 +20,7 @@ from jaxtyping import Array, Bool, Float
 
 from plastax import dense
 from plastax._globals import stepped
-from plastax._types import ACTIVATION, Propagation
+from plastax._types import ACTIVATION, Phases, Propagation
 from plastax.distributed import refuse_sharded_layers, scheme_a_mesh
 from plastax.network import Network
 from plastax.phases import Phase, StepInputs, build_batched_phases, build_phases
@@ -101,6 +101,7 @@ def make_step[GS](
     fuse_prune: Literal["auto", "triton", "xla", "off"] = "auto",
     growth: Literal["auto", "xla", "triton"] = "auto",
     outputs: bool = False,
+    phases: Phases = Phases.ALL,
 ) -> StepFn[GS]:
     """Assemble the present phases and jit them with donate_argnums=0.
 
@@ -208,6 +209,11 @@ def make_step[GS](
             the forward sweep: "auto", "triton", "xla", or "off".
         growth: The add_conn claim engine: "auto", "xla", or "triton".
         outputs: Whether the step returns the forward pass's outputs.
+        phases: Which phases the step runs. With `Phases.FORWARD` it runs the
+            forward policies alone and always returns the outputs; the state
+            it is given is not donated, so the caller chooses between the
+            state it returns (what the forward pass wrote is kept) and the one
+            it gave (it is discarded). The engine options do not apply.
 
     Returns:
         A jitted step function for the given network and static config.
@@ -216,7 +222,8 @@ def make_step[GS](
         BuildError: If `static` has a sharding and is of a network built from a
             topology, which is not sharded (see `refuse_sharded_layers`).
         NotImplementedError: If `outputs` is set for a batched step, whose
-            per-sample outputs are not kept.
+            per-sample outputs are not kept, or if `phases` is
+            `Phases.FORWARD` for one.
         ValueError: If `batch_size` is below 1, or set for a PIPELINE net
             (whose carried unit state is per-sample recurrent state) or for a
             net without a `batch_reduction`, or if `layout`, `fuse_prune` or
@@ -225,6 +232,16 @@ def make_step[GS](
             `batch_reduction` leaves undeclared or declares NOT_BATCHED.
     """
     refuse_sharded_layers(static.sharding, static.layout is not None, net.__name__)
+    if phases is Phases.FORWARD:
+        if batch_size is not None:
+            raise NotImplementedError(
+                "make_step: phases=Phases.FORWARD is not supported with "
+                "batch_size; a batched step keeps no per-sample outputs"
+            )
+        return cast(
+            StepFn[GS],
+            _cached_forward_step(net, static),  # type: ignore[arg-type]
+        )
     if batch_size is not None:
         if outputs:
             raise NotImplementedError(
@@ -637,6 +654,54 @@ class _ScopedStage:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._traced, name)
+
+
+@functools.cache
+def _cached_forward_step(net: type[Network[Any]], static: NetworkStatic) -> StepFn[Any]:
+    """The step that runs the forward policies alone (`Phases.FORWARD`).
+
+    Args:
+        net: The network subclass.
+        static: The network's static configuration.
+
+    Returns:
+        A jitted function from a state and a step's inputs to a `StepResult`
+        with the outputs and the state as the forward pass left it. Its loss
+        is zero and its step counter is the one it was given. The state is
+        not donated.
+    """
+    input_ids = jnp.asarray(static.input_ids, dtype=jnp.int32)
+    output_ids = jnp.asarray(static.output_ids, dtype=jnp.int32)
+    shape = (
+        (len(static.output_ids),)
+        if static.output_shape is None
+        else static.output_shape
+    )
+
+    def step(state: NetworkState[Any], inputs: StepInputs) -> StepResult[Any]:
+        inputs = _flatten_declared(inputs, static, ())
+        # `build_phases` puts the forward phase first. Pruning is never fused
+        # into it here: a forward-only step removes nothing.
+        forward = build_phases(
+            net,
+            static,
+            prune_fusion=PruneFusionPlan(False, "disabled (a forward-only step)"),
+        )[0]
+        activation = state.units[ACTIVATION.name].at[input_ids].set(inputs.inputs)
+        state = dataclasses.replace(
+            state, units={**state.units, ACTIVATION.name: activation}
+        )
+        state, _ = forward(state, inputs)
+        return StepResult(
+            state=state,
+            overflow=jnp.bool_(False),
+            loss=jnp.float32(0.0),
+            growth_remainder=None,
+            outputs=state.units[ACTIVATION.name][output_ids].reshape(shape),
+        )
+
+    traced = step if static.sharding is None else _shard_map_step(step, static)
+    return cast(StepFn[Any], jax.jit(traced))
 
 
 # jax.util.weakref_lru_cache is not cleanly importable off the pinned jax

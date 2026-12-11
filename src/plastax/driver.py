@@ -53,7 +53,7 @@ from jax import lax
 from jaxtyping import Array, Float
 
 from plastax import topo
-from plastax._types import Propagation
+from plastax._types import Phases, Propagation
 from plastax.network import Network
 from plastax.phases import StepInputs
 from plastax.phases._claim import GrowthRemainder
@@ -205,6 +205,40 @@ class Driver[GS]:
             state = self._complete_growth(result.state, result.growth_remainder)
             self._state = self._resort_if_due(state)
         return RunResult(loss=result.loss, outputs=result.outputs)
+
+    def predict(
+        self, inputs: StepInputs, *, keep: bool = False
+    ) -> Float[Array, "*output_shape"]:
+        """Run the forward policies alone and return the outputs.
+
+        No loss, backward pass, update or structural change runs, and the
+        step counter does not advance.
+
+        Args:
+            inputs: The external inputs, in the network's declared shape when
+                it has one. Its targets are not read.
+            keep: Whether the driver keeps what the forward policies wrote,
+                for a network whose state advances on every input. Left
+                False, the driver's state is as it was before the call.
+
+        Returns:
+            The output units' activation, in the shape the topology returned.
+
+        Raises:
+            NotImplementedError: For a driver with a `batch_size`, whose step
+                keeps no per-sample outputs.
+        """
+        if self._batch_size is not None:
+            raise NotImplementedError(
+                "Driver.predict is not supported with batch_size; a batched "
+                "step keeps no per-sample outputs"
+            )
+        forward = make_step(self._net, self._static, phases=Phases.FORWARD)
+        result = forward(self._state, inputs)
+        if keep:
+            self._state = result.state
+        assert result.outputs is not None
+        return result.outputs
 
     def scan(
         self,

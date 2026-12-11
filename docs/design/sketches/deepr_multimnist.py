@@ -1,6 +1,7 @@
-"""SKETCH -- does not run. Deep Rewiring (DeepR; Bellec et al. 2018) on parallel MNIST,
-written against the interface we are designing. This is the sketch for connections being
-destroyed and created at run time while the units stay fixed.
+"""Deep Rewiring (DeepR; Bellec et al. 2018) on parallel MNIST. This is the sketch for
+connections being destroyed and created at run time while the units stay fixed. It runs on
+the interface as it is built (2026-12-10): `python docs/design/sketches/deepr_multimnist.py`
+from the repository, which downloads MNIST to `/tmp/data`.
 
 The problem and the network follow `phd/structure_search` in ejmejm/phd_research:
 `experiments/set_parallel_mnist.ipynb` for the problem, and
@@ -35,8 +36,7 @@ What this sketch exercises that the other two did not:
     - a loss over groups of output units
 
 The plain weighted-sum policies are imported from `plastax.policies`; they are the ones
-written out in `mnist_cnn_residual.py`. Lines marked `GAP:` are places where writing this
-exposed something the interface spec has not settled.
+written out in `mnist_cnn_residual.py`.
 """
 
 from __future__ import annotations
@@ -178,31 +178,29 @@ class SignCrossPrune(px.policies.PruneConnPolicy[Globals]):
 class RandomRegrow(px.policies.ProposeAddConnPolicy[Globals]):
     """Refill the layer with connections at random places, starting at zero."""
 
-    proposer = px.Proposer.PER_LAYER
-    proposals_per_proposer = PROPOSALS_PER_STEP
+    candidates = PROPOSALS_PER_STEP  # how many `propose` is called for in a step
     dedupe_live = True  # never a second connection between the same two units
     dedupe_step = True
-    on_overflow = px.Overflow.DROP  # the layer is full: surplus proposals are discarded
 
-    # Growth has two forms (owner). The network's `grow` is the default and may connect any
-    # two units, as in the imprinting learner. A layer may be given its own (`grow=` below),
-    # which overrides the default for that layer: a new connection then goes from that
-    # layer's sources to that layer's destinations, has that layer's policies, and counts
-    # against that layer's slots.
+    # Growth has two forms (owner). A layer given a rule (`grow=` below) grows connections
+    # from that layer's sources to that layer's destinations: they have that layer's
+    # policies and count against that layer's slots, and a candidate with no free slot is
+    # dropped. Connections between layers that are not next to each other are grown by a
+    # `px.layers.Pool`, with the same kind of rule.
     #
-    # `layer` is a view of the layer's population: its sources and its destinations, the
-    # unit indices the layer connected when it was built.
+    # `where` is a view of the layer's population: its sources and its destinations, the
+    # unit indices the layer connected when it was built. `j` is the candidate's number.
     def propose(
         self,
         u: px.UnitView,
-        layer: px.LayerView,
+        where: px.LayerView,
         j: px.ProposalIdx,
         g: Globals,
     ) -> px.policies.Proposal:
-        rng = self.rng(g, j)  # this policy's stream for proposal j of this step
+        rng = where.rng(j)  # this layer's stream for candidate j of this step
         return px.policies.Proposal(
-            src=layer.random_source(rng),
-            dst=layer.random_destination(rng),
+            src=where.random_source(rng),
+            dst=where.random_destination(rng),
             score=rng.uniform(),  # every candidate is as good as any other
         )
 
@@ -292,15 +290,15 @@ class DeepR(px.Network):
 # Training: online, each sample scored before it is learned from
 # --------------------------------------------------------------------------- #
 def main(steps: int = 500_000, window: int = 2_000) -> None:
-    state = DeepR.init(jax.random.PRNGKey(0), globals=Globals(hp=Params()))
+    static, state = DeepR.build(jax.random.key(0), globals=Globals(hp=Params()))
     # One step is: forward, loss, backward, update (the weights move), prune (the ones that
     # changed sign), add (refill). A connection removed in a step is replaced in that step.
-    step = px.make_step(DeepR)
+    step = px.make_step(DeepR, static, outputs=True)
 
     loss_sum, correct = 0.0, 0.0
     for t, (x, labels) in zip(range(steps), parallel_mnist(seed=0), strict=False):
         targets = jax.nn.one_hot(labels, N_CLASSES)  # (task, class), the shape of the outputs
-        result = step(state, px.StepInputs(inputs=x, targets=targets))
+        result = step(state, px.StepInputs(inputs=jnp.asarray(x), targets=targets))
         state = result.state
 
         # `result.outputs` has the shape the topology returned: (task, class) logits, from

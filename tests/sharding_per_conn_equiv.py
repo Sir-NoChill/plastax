@@ -126,13 +126,13 @@ class _ChurnNet(px.Network[None]):
     forward = _Forward()
     prune = px.policies.Prune(conn=_HashPrune())
     grow = px.policies.Grow(conn=_PerConnPropose())
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 class _PruneNet(px.Network[None]):
     forward = _Forward()
     prune = px.policies.Prune(conn=_HashPrune())
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def _build() -> tuple[px.NetworkStatic, px.NetworkState[None]]:

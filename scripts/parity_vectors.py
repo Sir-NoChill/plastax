@@ -350,7 +350,7 @@ def _optim_net(update_conn: Any, extra_conn_fields: tuple[Any, ...]) -> Any:
         forward = SigmoidForward()
         backward = SigmoidBackward()
         loss = MSELoss()
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
         extra_unit_fields = (GRAD_PRE_ACT, LOSS_GRAD)
 
     _OptimNet.update = px.policies.Update(conn=update_conn)

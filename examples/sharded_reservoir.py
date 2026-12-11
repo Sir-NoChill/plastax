@@ -55,8 +55,9 @@ class ShardedReservoir(px.Network[None]):
     """Feedforward sparse tanh reservoir, sharded edge-wise across the mesh."""
 
     forward = _TanhForward()
-    propagation = px.Propagation.TOPOLOGICAL
-    sharding = px.ShardSpec("shard", N_SHARDS)
+    config = px.Config(
+        propagation=px.Propagation.TOPOLOGICAL, sharding=px.ShardSpec("shard", N_SHARDS)
+    )
 
 
 def _connect(

@@ -20,8 +20,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jaxtyping import TypeCheckError
 
 import plastax as px
+from plastax.layers import BuildError
 
 GRAD = px.UnitField[np.float32]("test/grad")
 LOSS_GRAD = px.UnitField[np.float32]("test/loss_grad")
@@ -217,10 +219,9 @@ def _net(
         prune = px.policies.Prune(conn=SmallWeightPrune())
         grow = px.policies.Grow(conn=_GROWTH[growth]) if growth is not None else None
         extra_unit_fields = (GRAD, LOSS_GRAD, APPLIED)
-        unit_capacity = capacity
+        config = px.Config(unit_capacity=capacity, propagation=propagation)
         batch_reduction = px.policies.MeanFloatFirstRest()
 
-    _Net.propagation = propagation
     return _Net
 
 
@@ -304,20 +305,14 @@ def test_capacity_below_the_unit_count_is_rejected() -> None:
 
 @pytest.mark.parametrize("bad", [0, -1, True, 2.0, "8"])
 def test_bad_unit_capacity_is_rejected(bad: object) -> None:
-    with pytest.raises(TypeError, match="unit_capacity must be None or an int"):
-
-        class _Bad(px.Network[None]):
-            forward = OffsetForward()
-            unit_capacity = bad  # type: ignore[assignment]
+    with pytest.raises((BuildError, TypeCheckError), match="unit_capacity"):
+        px.Config(unit_capacity=bad)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("bad", [1, 0, False, 3.0])
 def test_bad_max_levels_is_rejected(bad: object) -> None:
-    with pytest.raises(TypeError, match="max_levels must be an int >= 2"):
-
-        class _Bad(px.Network[None]):
-            forward = OffsetForward()
-            max_levels = bad  # type: ignore[assignment]
+    with pytest.raises((BuildError, TypeCheckError), match="max_levels"):
+        px.Config(max_levels=bad)  # type: ignore[arg-type]
 
 
 def test_pruned_is_a_reserved_field_name() -> None:

@@ -272,7 +272,7 @@ def make_net(
             update = px.policies.Update(conn=UpgdUpdate(lr=lr, beta=beta, sigma=sigma))
             extra_unit_fields = _UNIT_FIELDS
             extra_conn_fields = _CONN_FIELDS
-            propagation = px.Propagation.TOPOLOGICAL
+            config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
         return _Train
 
@@ -283,7 +283,7 @@ def make_net(
             forward = forward_
             extra_unit_fields = _UNIT_FIELDS
             extra_conn_fields = _CONN_FIELDS
-            propagation = px.Propagation.TOPOLOGICAL
+            config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
         return _Eval
 

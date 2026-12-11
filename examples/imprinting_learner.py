@@ -681,10 +681,12 @@ def make_net(hp: ImprintingParams, num_obs: int) -> type[px.Network[Globals]]:
         reset_global = Tick()
         extra_unit_fields = IMPRINT_UNIT_FIELDS
         extra_conn_fields = IMPRINT_CONN_FIELDS
-        propagation = px.Propagation.PIPELINE
-        unit_capacity = hp.unit_capacity
-        max_levels = MAX_LEVELS
-        seed = hp.seed
+        config = px.Config(
+            propagation=px.Propagation.PIPELINE,
+            unit_capacity=hp.unit_capacity,
+            max_levels=MAX_LEVELS,
+            seed=hp.seed,
+        )
 
     return ImprintingNet
 

@@ -52,7 +52,7 @@ class _TrivialForward(px.policies.ForwardConnPolicy, px.policies.ForwardUnitPoli
 
 class _DonationNet(px.Network[None]):
     forward = _TrivialForward()
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 def _build() -> tuple[px.NetworkStatic, px.NetworkState[None]]:

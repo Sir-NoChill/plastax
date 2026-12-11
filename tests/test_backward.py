@@ -114,14 +114,14 @@ class _SeedPreservingBackward(
 class _PipelineBackwardNet(px.Network[None]):
     forward = _TrivialForward()
     backward = _ReplaceBackward()
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
     extra_unit_fields = (_GRAD,)
 
 
 class _TopoBackwardNet(px.Network[None]):
     forward = _TrivialForward()
     backward = _SeedPreservingBackward()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
     extra_unit_fields = (_GRAD,)
 
 

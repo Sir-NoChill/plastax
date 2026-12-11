@@ -266,7 +266,7 @@ def _build(cfg: dict[str, Any]) -> tuple[type[px.Network[Any]], Any, Any]:
         grow = px.policies.Grow(conn=policy)
         reset_global = _Tick()
         extra_conn_fields = (_AGE, _TRACE)
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
     static, state = px.NetworkBuilder.from_edges(
         Net,

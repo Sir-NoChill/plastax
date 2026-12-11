@@ -253,10 +253,12 @@ def _build(
         forward = _Forward()
         grow = px.policies.Grow(conn=rule)
         reset_global = _Tick()
-        propagation = (
-            px.Propagation.PIPELINE if cfg["pipeline"] else px.Propagation.TOPOLOGICAL
+        config = px.Config(
+            propagation=px.Propagation.PIPELINE
+            if cfg["pipeline"]
+            else px.Propagation.TOPOLOGICAL,
+            unit_capacity=num_units + 3 if cfg["unit_capacity"] else None,
         )
-        unit_capacity = num_units + 3 if cfg["unit_capacity"] else None
 
     static, state = px.NetworkBuilder.from_edges(
         Net,
@@ -277,7 +279,7 @@ def _reference_phase(net: type[px.Network[Any]], static: px.NetworkStatic) -> An
     ac: Any = net.resolved().grow_conn
     num_units = static.num_units
     num_buckets = len(static.level_capacities)
-    is_pipeline = net.propagation is px.Propagation.PIPELINE
+    is_pipeline = net.config.propagation is px.Propagation.PIPELINE
     use_propose = isinstance(ac, px.policies.ProposeAddConnPolicy)
     kind = "" if use_propose else str(getattr(ac, "candidates", "exhaustive"))
     m = getattr(ac, "shortlist_size", None)

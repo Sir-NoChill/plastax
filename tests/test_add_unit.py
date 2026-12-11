@@ -139,15 +139,17 @@ def _net(
     class _Net(px.Network[None]):
         forward = LinearForward()
         extra_unit_fields = (SPAWN, OFFSET, PARENT, TRACE)
-        unit_capacity = capacity
-        structural_interval = interval
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(
+            unit_capacity=capacity,
+            structural_interval=interval,
+            propagation=px.Propagation.TOPOLOGICAL,
+            max_levels=max_levels,
+        )
         batch_reduction = px.policies.MeanFloatFirstRest()
 
     _Net.grow = px.policies.Grow(
         conn=add_conn, unit=FromColumn() if rule is None else rule
     )
-    _Net.max_levels = max_levels
     _Net.prune = None if prune_unit is None else px.policies.Prune(unit=prune_unit)
     return _Net
 
@@ -437,7 +439,7 @@ def test_a_non_conforming_add_unit_is_rejected() -> None:
         class _Bad(px.Network[None]):
             forward = LinearForward()
             grow = px.policies.Grow(unit=_SpawnOnly())
-            unit_capacity = 8
+            config = px.Config(unit_capacity=8)
 
 
 def test_unit_addition_under_sharding_is_refused_at_definition() -> None:
@@ -446,8 +448,7 @@ def test_unit_addition_under_sharding_is_refused_at_definition() -> None:
         class _Bad(px.Network[None]):
             forward = LinearForward()
             grow = px.policies.Grow(unit=FromColumn())
-            unit_capacity = 8
-            sharding = px.ShardSpec("conns", 2)
+            config = px.Config(unit_capacity=8, sharding=px.ShardSpec("conns", 2))
 
 
 def test_unit_addition_under_sharding_is_refused_at_build() -> None:

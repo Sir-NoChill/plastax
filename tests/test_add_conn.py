@@ -99,13 +99,13 @@ class _WindowAddConn(px.policies.ScoreAddConnPolicy[None]):
 class _AddConnNet(px.Network[None]):
     forward = _SumForward()
     grow = px.policies.Grow(conn=_WindowAddConn())
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 class _PipelineAddConnNet(px.Network[None]):
     forward = _SumForward()
     grow = px.policies.Grow(conn=_WindowAddConn())
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 def _build_net(
@@ -311,7 +311,7 @@ class _NoBonusAddConn(px.policies.ScoreAddConnPolicy[None]):
 class _NoBonusAddConnNet(px.Network[None]):
     forward = _SumForward()
     grow = px.policies.Grow(conn=_NoBonusAddConn())
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def test_add_conn_never_grows_a_duplicate_of_a_live_edge() -> None:
@@ -371,7 +371,7 @@ class _ShortlistAddConn(px.policies.ScoreAddConnPolicy[None]):
 class _ShortlistAddConnNet(px.Network[None]):
     forward = _SumForward()
     grow = px.policies.Grow(conn=_ShortlistAddConn())
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def test_add_conn_candidate_shortlist_restricts_growth_to_top_m_units() -> None:
@@ -423,7 +423,7 @@ class _DeeperOnlyAddConn(px.policies.ScoreAddConnPolicy[None]):
 class _DeeperOnlyNet(px.Network[None]):
     forward = _SumForward()
     grow = px.policies.Grow(conn=_DeeperOnlyAddConn())
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def test_veto_score_is_never_committed_even_with_free_slots() -> None:
@@ -506,7 +506,7 @@ class _DeepestImportanceGrow(px.policies.ScoreAddConnPolicy[None]):
 class _GlobalShortlistNet(px.Network[None]):
     forward = _SumForward()
     grow = px.policies.Grow(conn=_DeepestImportanceGrow())
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 class _PerLevelGrow(_DeepestImportanceGrow):
@@ -516,7 +516,7 @@ class _PerLevelGrow(_DeepestImportanceGrow):
 class _PerLevelShortlistNet(px.Network[None]):
     forward = _SumForward()
     grow = px.policies.Grow(conn=_PerLevelGrow())
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def _bucket0_new_edges(

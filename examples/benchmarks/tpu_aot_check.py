@@ -110,7 +110,7 @@ def main() -> None:
         loss = mlp_xor.MSELoss()
         optimizer = opt
         extra_unit_fields = (mlp_xor.GradPreAct, mlp_xor.LossGrad)
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
         batch_reduction = px.policies.MeanFloatFirstRest()
 
     static, state = px.NetworkBuilder.from_edges(

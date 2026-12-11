@@ -230,7 +230,7 @@ def _net(
         grow = px.policies.Grow(conn=add) if add is not None else None
         reset_global = _Tick()
         extra_unit_fields = (PRUNED, FIRED, TRACE)
-        propagation = mode
+        config = px.Config(propagation=mode)
 
     return Net
 

@@ -302,7 +302,7 @@ def make_net(rule: Any) -> type[px.Network[Globals]]:
     class Net(px.Network[Globals]):
         forward = LinearForward()
         grow = px.policies.Grow(conn=rule)
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
     return Net
 

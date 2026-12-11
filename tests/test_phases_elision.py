@@ -68,19 +68,19 @@ _shared_forward = _SumForward()
 
 class _ForwardOnlyNet(px.Network[jax.Array]):
     forward = _shared_forward
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 class _ForwardResetNet(px.Network[jax.Array]):
     forward = _shared_forward
     reset_global = _ResetToZero()
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 class _ForwardLossNet(px.Network[jax.Array]):
     forward = _shared_forward
     loss = _SquaredErrorLoss()
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 def _build(

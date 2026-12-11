@@ -42,12 +42,12 @@ class _SumForward(px.policies.ForwardConnPolicy, px.policies.ForwardUnitPolicy):
 
 class _TopoNet(px.Network[None]):
     forward = _SumForward()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 class _PipelineNet(px.Network[None]):
     forward = _SumForward()
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 # 5 units: 0, 1 input (level 0); 2 hidden (level 1); 3 hidden2 (level 2);

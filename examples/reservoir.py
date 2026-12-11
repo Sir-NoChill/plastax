@@ -113,14 +113,14 @@ class Reservoir(px.Network[None]):
     """Sparse recurrent tanh reservoir, propagated in pipeline mode."""
 
     forward = TanhReservoir()
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 class LinearProbe(px.Network[None]):
     """Field-identical sibling of `Reservoir` with the squashing removed."""
 
     forward = LinearReservoir()
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 def build_reservoir(

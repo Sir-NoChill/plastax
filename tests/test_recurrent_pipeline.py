@@ -46,12 +46,12 @@ class _SumForward(px.policies.ForwardConnPolicy, px.policies.ForwardUnitPolicy):
 
 class _PipelineRecurrent(px.Network[None]):
     forward = _SumForward()
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 class _TopologicalRecurrent(px.Network[None]):
     forward = _SumForward()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 # unit 0: input; unit 1: reservoir with a self-loop (1->1) and an input

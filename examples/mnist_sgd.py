@@ -94,14 +94,14 @@ def _mlp_class(lr: float, *, train: bool) -> type[px.Network[None]]:
             loss = MSELoss()
             optimizer = px.optim.sgd(lr, GradPreAct)
             extra_unit_fields = (GradPreAct, LossGrad)
-            propagation = px.Propagation.TOPOLOGICAL
+            config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
         return _Train
 
     class _Eval(px.Network[None]):
         forward = SigmoidForward()
         extra_unit_fields = (GradPreAct, LossGrad)
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
     return _Eval
 

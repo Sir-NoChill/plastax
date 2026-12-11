@@ -117,7 +117,7 @@ def _check_prune_step_shards(
         prune = px.policies.Prune(conn=SetPrune())
         extra_unit_fields = _EXTRA_UNIT_FIELDS
         extra_conn_fields = _OPT.conn_fields
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
     sp = px.StepInputs(inputs=jnp.zeros((_LAYERS[0],), jnp.float32), targets=None)
     single = px.make_step(_PruneNet, static)(_copy(state), sp).state
@@ -205,7 +205,7 @@ def _check_propose_churn_shards(
             grow = px.policies.Grow(conn=_HashPropose(sum(_LAYERS), dedupe=dedupe))
             extra_unit_fields = _EXTRA_UNIT_FIELDS
             extra_conn_fields = _OPT.conn_fields
-            propagation = px.Propagation.TOPOLOGICAL
+            config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
         sp = px.StepInputs(inputs=jnp.zeros((_LAYERS[0],), jnp.float32), targets=None)
         single = px.make_step(_ProposeNet, static)(_copy(state), sp).state
@@ -253,7 +253,7 @@ def _check_fused_prune_shards(
         grow = px.policies.Grow(conn=_HashPropose(sum(_LAYERS), dedupe=False))
         extra_unit_fields = _EXTRA_UNIT_FIELDS
         extra_conn_fields = _OPT.conn_fields
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
     sp = px.StepInputs(inputs=jnp.zeros((_LAYERS[0],), jnp.float32), targets=None)
     single = px.make_step(_FusedNet, static, fuse_prune="off")(_copy(state), sp).state

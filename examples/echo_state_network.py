@@ -73,7 +73,7 @@ class EchoStateNetwork(px.Network[None]):
     """Sparse recurrent tanh reservoir, propagated in pipeline mode."""
 
     forward = _TanhReservoir()
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 def _reservoir_weights(

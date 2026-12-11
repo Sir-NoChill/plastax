@@ -62,7 +62,7 @@ class _ThresholdPrune(px.policies.PruneConnPolicy):
 class _PruneNet(px.Network[None]):
     forward = _TrivialForward()
     prune = px.policies.Prune(conn=_ThresholdPrune())
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 def _build_prune_net() -> tuple[px.NetworkStatic, px.NetworkState[None]]:
@@ -134,7 +134,7 @@ class _DecayThenPruneNet(px.Network[None]):
     forward = _TrivialForward()
     update = px.policies.Update(conn=_DecayIncoming())
     prune = px.policies.Prune(conn=_ComposeThresholdPrune())
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 def test_update_conn_runs_before_prune_conn_so_pruning_sees_the_fresh_weight() -> None:

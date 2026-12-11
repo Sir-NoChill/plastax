@@ -59,7 +59,7 @@ def make_convnet(
             loss = MSELoss()
             optimizer = _optimizer
             extra_unit_fields = (GradPreAct, LossGrad)
-            propagation = px.Propagation.TOPOLOGICAL
+            config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
         return _Train
 
@@ -67,7 +67,7 @@ def make_convnet(
         forward = SigmoidForward()
         extra_unit_fields = (GradPreAct, LossGrad)
         extra_conn_fields = optimizer.conn_fields
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
     return _Eval
 

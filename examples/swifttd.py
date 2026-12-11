@@ -474,7 +474,7 @@ def make_net(hp: SwiftTDParams, num_features: int) -> type[px.Network[None]]:
         )
         extra_unit_fields = SWIFTTD_UNIT_FIELDS
         extra_conn_fields = SWIFTTD_CONN_FIELDS
-        propagation = px.Propagation.PIPELINE
+        config = px.Config(propagation=px.Propagation.PIPELINE)
 
     return SwiftTDNet
 

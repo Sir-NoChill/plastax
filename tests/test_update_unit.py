@@ -140,8 +140,9 @@ def _net(
         loss = Loss()
         update = px.policies.Update(conn=TraceRule(), unit=rule)
         extra_unit_fields = (GRAD, LOSS_GRAD, TRACE)
-        unit_capacity = capacity
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(
+            unit_capacity=capacity, propagation=px.Propagation.TOPOLOGICAL
+        )
         batch_reduction = px.policies.MeanFloatFirstRest()
 
     return _Net

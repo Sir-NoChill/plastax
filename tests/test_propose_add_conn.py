@@ -85,7 +85,7 @@ def _net(policy: px.policies.ProposeAddConnPolicy[None]) -> type[px.Network[None
     class Net(px.Network[None]):
         forward = _SumForward()
         grow = px.policies.Grow(conn=policy)
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
     return Net
 
@@ -271,7 +271,7 @@ class _PipelineNet(px.Network[None]):
     grow = px.policies.Grow(
         conn=_TableProposals([(1, 4, 1.0), (5, 8, 1.0), (4, 1, 1.0)], 3)
     )
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 def test_pipeline_proposals_land_in_the_single_bucket() -> None:

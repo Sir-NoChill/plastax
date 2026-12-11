@@ -90,7 +90,7 @@ class _ChurnNet(px.Network[dict[str, jax.Array]]):
     prune = px.policies.Prune(conn=_HashPrune())
     grow = px.policies.Grow(conn=_HashGrow())
     reset_global = _Tick()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def _build() -> tuple[px.NetworkStatic, px.NetworkState[dict[str, jax.Array]]]:
@@ -218,13 +218,13 @@ class _GrowingNet(px.Network[dict[str, jax.Array]]):
     prune = px.policies.Prune(conn=_SlowPrune())
     grow = px.policies.Grow(conn=_FanoutGrow())
     reset_global = _Tick()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
     batch_reduction = px.policies.MeanFloatFirstRest()
 
 
 class _ForwardOnly(px.Network[dict[str, jax.Array]]):
     forward = _SumForward()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def _live_edges(

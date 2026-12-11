@@ -19,8 +19,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from jaxtyping import TypeCheckError
 
 import plastax as px
+from plastax.layers import BuildError
 from plastax.phases._add_conn import build_add_conn_phase
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts/parity"))
@@ -89,10 +91,16 @@ def _net(rule: object, **attrs: Any) -> type[px.Network[Any]]:
     body: dict[str, Any] = {
         "forward": _SumForward(),
         "grow": px.policies.Grow(conn=rule),  # type: ignore[arg-type]
-        "propagation": px.Propagation.TOPOLOGICAL,
         "batch_reduction": px.policies.MeanFloatFirstRest(),
         **attrs,
     }
+    moved = ("propagation", "structural_interval")
+    body["config"] = px.Config(
+        **{
+            "propagation": px.Propagation.TOPOLOGICAL,
+            **{name: body.pop(name) for name in moved if name in body},
+        }
+    )
     return type("_Net", (px.Network,), body)
 
 
@@ -221,7 +229,7 @@ def test_shortlist_requires_importance() -> None:
 
 @pytest.mark.parametrize("interval", [0, True, 1.5])
 def test_bad_structural_interval_is_rejected(interval: object) -> None:
-    with pytest.raises(TypeError, match="structural_interval"):
+    with pytest.raises((BuildError, TypeCheckError), match="structural_interval"):
         _net(_Base(), structural_interval=interval)
 
 

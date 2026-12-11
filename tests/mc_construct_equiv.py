@@ -86,7 +86,7 @@ def _worker(pid: int, port: int) -> None:
 
     class _Net(px.Network[None]):
         forward = _SumForward()
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
     froms, tos = _edges()
     from_ids = np.asarray(froms, np.int32)

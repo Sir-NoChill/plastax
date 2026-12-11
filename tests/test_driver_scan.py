@@ -207,8 +207,8 @@ def _chain_net(propagation: px.Propagation) -> type[px.Network[jax.Array]]:
         forward = _SumForward()
         grow = px.policies.Grow(conn=_SameLevelGrowth())
         reset_global = _Count()
+        config = px.Config(propagation=propagation)
 
-    Chain.propagation = propagation
     return Chain
 
 

@@ -73,7 +73,7 @@ def _net(policy: px.policies.BatchReductionPolicy | None) -> type[px.Network[Non
         forward = Forward()
         update = px.policies.Update(unit=Tally())
         extra_unit_fields = (VALUE, COUNT, UNTOUCHED)
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
         batch_reduction = policy
 
     return _Net

@@ -71,7 +71,7 @@ class _MarkUpdateConn(px.policies.UpdateConnPolicy):
 class _MarkNet(px.Network[None]):
     forward = _TrivialForward()
     update = px.policies.Update(conn=_MarkUpdateConn())
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 _DUMMY_INPUTS = px.StepInputs(inputs=jnp.zeros((0,), dtype=jnp.float32), targets=None)
@@ -108,7 +108,7 @@ def test_every_bucket_is_updated_in_topological_mode() -> None:
     class _TopoMarkNet(px.Network[None]):
         forward = _TrivialForward()
         update = px.policies.Update(conn=_MarkUpdateConn())
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
     builder = px.NetworkBuilder(_TopoMarkNet, None)
     for _ in range(5):
@@ -186,7 +186,7 @@ class _EndpointProbe(px.policies.UpdateConnPolicy):
 class _EndpointNet(px.Network[None]):
     forward = _TrivialForward()
     update = px.policies.Update(conn=_EndpointProbe())
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 def test_contribution_binds_dst_then_src() -> None:

@@ -43,7 +43,7 @@ class _SumForward(px.policies.ForwardConnPolicy, px.policies.ForwardUnitPolicy):
 
 class _PipelineNet(px.Network[None]):
     forward = _SumForward()
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 # 4 units: 0, 1 input; 2 hidden (one hop from inputs); 3 output (two hops).

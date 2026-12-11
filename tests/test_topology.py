@@ -40,7 +40,7 @@ class _SumForward(px.policies.ForwardConnPolicy, px.policies.ForwardUnitPolicy):
 
 class _TopoNet(px.Network[None]):
     forward = _SumForward()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 # --- dense ------------------------------------------------------------------

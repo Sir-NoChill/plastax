@@ -24,6 +24,7 @@ spec's randomness and the library's randomness cannot drift apart.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import pathlib
 import sys
@@ -207,12 +208,12 @@ class _ReluMlpNet(px.Network[None]):
     backward = ReluBackward()
     loss = MSELoss()
     extra_unit_fields = (GRAD_PRE_ACT, LOSS_GRAD)
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 class _ReluPipelineNet(px.Network[None]):
     forward = ReluForward()
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 def _dyadic_weight(src: int, dst: int) -> float:
@@ -302,7 +303,7 @@ class _SoftmaxNet(px.Network[None]):
     forward = LinearForward()
     loss = px.policies.SoftmaxCrossEntropyLossPolicy(LOSS_GRAD)
     extra_unit_fields = (LOSS_GRAD,)
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 @pytest.mark.parametrize("name", sorted(_ENFORCED_LOSS))
@@ -483,7 +484,6 @@ def _live_pairs(state: Any) -> list[tuple[int, int, float]]:
 @pytest.mark.parametrize("name", sorted(_ENFORCED_GROWTH))
 def test_grow_propose_golden(name: str) -> None:
     """The propose pipeline reproduces the reference commit set exactly."""
-    import dataclasses
 
     from plastax.phases._add_conn import build_add_conn_phase
 
@@ -496,8 +496,9 @@ def test_grow_propose_golden(name: str) -> None:
     class _Net(px.Network[None]):
         forward = ReluForward()
         grow = px.policies.Grow(conn=rule)
-        seed = int(params["network_seed"])
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(
+            seed=int(params["network_seed"]), propagation=px.Propagation.TOPOLOGICAL
+        )
 
     edges = doc["initial_edges"]
     static, state = px.NetworkBuilder.from_edges(
@@ -683,7 +684,6 @@ def _pin_free(state: Any, units: list[dict[str, Any]], free_at: dict[int, int]) 
     `dedupe_live` cannot veto a real one, and scores read only ids and
     activations) and is diffed out of the commits.
     """
-    import dataclasses
 
     conns = list(state.conns)
     for lvl, free in free_at.items():
@@ -717,7 +717,6 @@ def _score_net(
 
     Every bucket is built with ample capacity, then pinned by `_pin_free`.
     """
-    import dataclasses
 
     params = doc["params"]
     units = doc["initial_units"]
@@ -727,8 +726,7 @@ def _score_net(
     class _Net(px.Network[dict[str, jax.Array]]):
         forward = ReluForward()
         grow = px.policies.Grow(conn=rule)
-        seed = int(params["network_seed"])
-        propagation = mode
+        config = px.Config(seed=int(params["network_seed"]), propagation=mode)
 
     edges = doc["initial_edges"]
     trigger = doc.get("trigger") or {}
@@ -938,7 +936,6 @@ def test_grow_claim_topological_golden(name: str) -> None:
 @pytest.mark.parametrize("name", sorted(_ENFORCED_CLAIM["pipeline"]))
 def test_grow_claim_pipeline_golden(name: str) -> None:
     """Each level's own dead slots first, then the shared never-used tail."""
-    import dataclasses
 
     doc = _load(f"{name}.json")
     params = doc["params"]
@@ -1057,9 +1054,11 @@ def _unit_golden_net(doc: dict[str, Any]) -> type[px.Network[None]]:
             else None
         )
         grow = px.policies.Grow(unit=rule("add_unit")) if "add_unit" in rules else None
-        unit_capacity = int(doc["capacity"])
-        max_levels = int(doc["max_levels"])
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(
+            unit_capacity=int(doc["capacity"]),
+            max_levels=int(doc["max_levels"]),
+            propagation=px.Propagation.TOPOLOGICAL,
+        )
 
     return _Net
 
@@ -1068,7 +1067,6 @@ def _unit_golden_state(
     net: type[px.Network[None]], doc: dict[str, Any]
 ) -> tuple[px.NetworkStatic, Any]:
     """Build the golden's initial network, units' fields and flags included."""
-    import dataclasses
 
     units = doc["initial_units"]
     edges = doc["initial_edges"]

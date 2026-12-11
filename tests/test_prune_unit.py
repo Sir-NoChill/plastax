@@ -103,9 +103,11 @@ def _net(
     class _Net(px.Network[None]):
         forward = LinearForward()
         extra_unit_fields = (TRACE, COUNT, FLAG)
-        unit_capacity = _CAPACITY
-        structural_interval = interval
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(
+            unit_capacity=_CAPACITY,
+            structural_interval=interval,
+            propagation=px.Propagation.TOPOLOGICAL,
+        )
         batch_reduction = px.policies.MeanFloatFirstRest()
 
     _Net.prune = px.policies.Prune(
@@ -337,7 +339,7 @@ def test_a_non_conforming_prune_unit_is_rejected() -> None:
         class _Bad(px.Network[None]):
             forward = LinearForward()
             prune = px.policies.Prune(unit=object())
-            unit_capacity = 4
+            config = px.Config(unit_capacity=4)
 
 
 def test_unit_pruning_under_sharding_is_refused_at_definition() -> None:
@@ -346,8 +348,7 @@ def test_unit_pruning_under_sharding_is_refused_at_definition() -> None:
         class _Bad(px.Network[None]):
             forward = LinearForward()
             prune = px.policies.Prune(unit=Negative())
-            unit_capacity = 8
-            sharding = px.ShardSpec("conns", 2)
+            config = px.Config(unit_capacity=8, sharding=px.ShardSpec("conns", 2))
 
 
 def test_unit_pruning_under_sharding_is_refused_at_build() -> None:

@@ -164,7 +164,7 @@ class IpcNet(px.Network[None]):
     backward = IpcBackward()
     update = px.policies.Update(conn=IpcUpdateConn())
     extra_unit_fields = (ValueNode, Error, BottomUp)
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 def build_net(key: jax.Array) -> tuple[px.NetworkStatic, px.NetworkState[None]]:

@@ -140,7 +140,7 @@ def _run(vector: Vector) -> dict[str, Any]:
             {"units": layer.units, "init": layer.init.as_json()}
             for layer in vector.layers
         ],
-        "propagation": vector.net.propagation.name.lower(),
+        "propagation": vector.net.config.propagation.name.lower(),
     }
     hyper: dict[str, float] = dict(vector.hyper)
     if vector.learning_rate is not None:

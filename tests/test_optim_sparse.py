@@ -82,7 +82,7 @@ class _TrainNet(px.Network[None]):
     update = px.policies.Update(conn=_ADAM.update().conn)
     extra_unit_fields = (mlp_xor.GradPreAct, mlp_xor.LossGrad)
     extra_conn_fields = _ADAM.conn_fields
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 class _ChurnNet(px.Network[None]):
@@ -94,7 +94,7 @@ class _ChurnNet(px.Network[None]):
     grow = px.policies.Grow(conn=_GrowAhead())
     extra_unit_fields = (mlp_xor.GradPreAct, mlp_xor.LossGrad)
     extra_conn_fields = _ADAM.conn_fields
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def _snapshot(state: px.NetworkState[None]) -> list[dict[str, np.ndarray]]:

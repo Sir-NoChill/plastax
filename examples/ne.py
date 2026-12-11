@@ -233,7 +233,7 @@ def make_net(
             loss = MSELoss()
             optimizer = _optimizer
             extra_unit_fields = _UNIT_FIELDS
-            propagation = px.Propagation.TOPOLOGICAL
+            config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
         return _Train
 
@@ -243,7 +243,7 @@ def make_net(
             forward = ReluForward(ema_decay)
             extra_unit_fields = _UNIT_FIELDS
             extra_conn_fields = optimizer.conn_fields
-            propagation = px.Propagation.TOPOLOGICAL
+            config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
         return _Eval
 
@@ -257,7 +257,7 @@ def make_net(
             )
             extra_unit_fields = _UNIT_FIELDS
             extra_conn_fields = optimizer.conn_fields
-            propagation = px.Propagation.TOPOLOGICAL
+            config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
         return _Churn
 

@@ -153,7 +153,7 @@ def make_net(
         prune = None if prune_ is None else px.policies.Prune(conn=prune_)
         grow = None if add is None else px.policies.Grow(conn=add)
         reset_global = Tick()
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
     return Net
 

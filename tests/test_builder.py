@@ -42,12 +42,12 @@ class _SumForward(px.policies.ForwardConnPolicy, px.policies.ForwardUnitPolicy):
 
 class _TopoNet(px.Network[None]):
     forward = _SumForward()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 class _PipelineNet(px.Network[None]):
     forward = _SumForward()
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 Bias = px.UnitField[np.float32]("bias")
@@ -56,7 +56,7 @@ Tag = px.ConnField[np.float32]("tag")
 
 class _ExtraFieldsNet(px.Network[None]):
     forward = _SumForward()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
     extra_unit_fields = (Bias,)
     extra_conn_fields = (Tag,)
 

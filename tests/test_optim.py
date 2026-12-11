@@ -96,7 +96,7 @@ def _build_plastax(
         update = px.policies.Update(conn=optimizer.update().conn)
         extra_unit_fields = (mlp_xor.GradPreAct, mlp_xor.LossGrad)
         extra_conn_fields = optimizer.conn_fields
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
         batch_reduction = px.policies.MeanFloatFirstRest()
 
     blocks = [px.topology.input_units(sizes[0])]

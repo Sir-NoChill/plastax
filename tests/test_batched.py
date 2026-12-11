@@ -74,7 +74,7 @@ def _mlp(
         update = px.policies.Update(conn=update_)
         extra_unit_fields = (mlp_xor.GradPreAct, mlp_xor.LossGrad)
         extra_conn_fields = extra_conn
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
         batch_reduction = px.policies.MeanFloatFirstRest()
 
     rng = np.random.default_rng(0)
@@ -174,7 +174,7 @@ def test_batch_size_is_validated() -> None:
 
     class _Pipe(px.Network[None]):
         forward = mlp_xor.SigmoidForward()
-        propagation = px.Propagation.PIPELINE
+        config = px.Config(propagation=px.Propagation.PIPELINE)
 
     with pytest.raises(ValueError, match="PIPELINE"):
         px.make_step(_Pipe, static, batch_size=2)
@@ -264,7 +264,7 @@ def test_linear_forward_is_exact_on_a_churned_arena(layout: str) -> None:
 
     class _Fwd(px.Network[dict[str, jax.Array]]):
         forward = _LinearSum()
-        propagation = px.Propagation.TOPOLOGICAL
+        config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
         batch_reduction = px.policies.MeanFloatFirstRest()
 
     static, state = churn._build()

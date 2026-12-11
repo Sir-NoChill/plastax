@@ -103,7 +103,7 @@ class _RetryNet(px.Network[jax.Array]):
     update = px.policies.Update(conn=_BumpWeights())
     grow = px.policies.Grow(conn=_DeeperGrowth())
     reset_global = _CountSteps()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
     batch_reduction = px.policies.MeanFloatFirstRest()
 
 

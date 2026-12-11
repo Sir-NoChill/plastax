@@ -76,7 +76,7 @@ class _TanhForward(px.policies.ForwardConnPolicy, px.policies.ForwardUnitPolicy)
 
 class _ManualFcc(px.Network[None]):
     forward = _TanhForward()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def _build() -> tuple[px.NetworkStatic, px.NetworkState[None]]:

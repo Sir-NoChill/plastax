@@ -87,7 +87,7 @@ def _live_edges(state: px.NetworkState[object]) -> set[tuple[int, int]]:
 
 class _RecomputeNet(px.Network[None]):
     forward = _SumForward()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def _dag_with_skip_edge() -> tuple[int, np.ndarray, tuple[int, ...]]:
@@ -142,12 +142,12 @@ def test_recompute_levels_ignores_a_stale_level_column_and_recomputes_from_conns
 
 class _CycleNet(px.Network[None]):
     forward = _SumForward()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 class _CyclePipelineNet(px.Network[None]):
     forward = _SumForward()
-    propagation = px.Propagation.PIPELINE
+    config = px.Config(propagation=px.Propagation.PIPELINE)
 
 
 def _with_extra_edge(
@@ -253,7 +253,7 @@ class _GrowBackEdge(px.policies.ProposeAddConnPolicy[None]):
 class _BackEdgeNet(px.Network[None]):
     forward = _SumForward()
     grow = px.policies.Grow(conn=_GrowBackEdge())
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def test_a_growth_cycle_is_rejected_at_resort() -> None:
@@ -280,7 +280,7 @@ def test_a_growth_cycle_is_rejected_at_resort() -> None:
 
 class _ResortNet(px.Network[None]):
     forward = _SumForward()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def _build_prune_relevel_graph() -> tuple[px.NetworkStatic, px.NetworkState[None]]:
@@ -428,7 +428,7 @@ class _RetraceNet(px.Network[None]):
     forward = _SumForward()
     grow = px.policies.Grow(conn=_SafeAddConn())
     prune = px.policies.Prune(conn=_ChurnPrune())
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def _build_retrace_net() -> tuple[px.NetworkStatic, px.NetworkState[None]]:
@@ -489,7 +489,7 @@ def test_pure_add_prune_level_preserving_workload_compiles_exactly_once() -> Non
 
 class _ChainNet(px.Network[None]):
     forward = _SumForward()
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def _build_shrinking_chain() -> tuple[px.NetworkStatic, px.NetworkState[None]]:
@@ -611,7 +611,7 @@ class _E2EAddConn(px.policies.ScoreAddConnPolicy[None]):
 class _E2ENet(px.Network[None]):
     forward = _SumForward()
     grow = px.policies.Grow(conn=_E2EAddConn())
-    propagation = px.Propagation.TOPOLOGICAL
+    config = px.Config(propagation=px.Propagation.TOPOLOGICAL)
 
 
 def _build_e2e_net() -> tuple[px.NetworkStatic, px.NetworkState[None]]:

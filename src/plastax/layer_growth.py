@@ -28,7 +28,7 @@ import jax.numpy as jnp
 import numpy as np
 from jaxtyping import Array, Bool, Float, Int32
 
-from plastax._types import DEAD, WEIGHT_INDEX, ConnIdx, UnitIdx
+from plastax._types import DEAD, LEVEL, WEIGHT_INDEX, ConnIdx, UnitIdx
 from plastax.layers._growth import default_selection, proposes_weights
 from plastax.layers._scope import GrowScope
 from plastax.network import Network
@@ -110,25 +110,29 @@ def _fires[GS](rule: Any, interval: int, state: NetworkState[GS]) -> Bool[Array,
 
 
 def _grow_scope[GS](
-    scope: GrowScope, static: NetworkStatic, state: NetworkState[GS], run: Columns
-) -> tuple[Columns, Int32[Array, ""]]:
-    """Grow one layer's connections into the free slots of its run.
+    scope: GrowScope,
+    static: NetworkStatic,
+    state: NetworkState[GS],
+    runs: list[Columns],
+) -> tuple[list[Columns], Int32[Array, ""]]:
+    """Grow one layer's connections into the free slots of its runs.
 
     Args:
-        scope: The layer's rule, run and two ends.
+        scope: The layer's rule, runs and two ends.
         static: Static network configuration.
         state: The state, for the units, the globals and the step counter.
-        run: The connection columns of the layer's run of slots.
+        runs: The connection columns of each of the layer's runs of slots.
 
     Returns:
-        The run's columns with the grown connections written, and how many
+        The runs' columns with the grown connections written, and how many
         were committed.
     """
     rule = scope.policy
     num_units = static.num_units
     u_view = UnitView(state.units)
     g = state.globals_
-    view = LayerView(scope.sources, scope.destinations)
+    level = state.units[LEVEL.name] if scope.by_level else None
+    view = LayerView(scope.sources, scope.destinations, _levels=level)
     if isinstance(rule, ProposeAddConnPolicy):
         number = int(rule.proposals_per_proposer)
         key = jnp.uint32(proposer_key(scope.path))
@@ -166,13 +170,18 @@ def _grow_scope[GS](
     # the place of the network rule's window by level.
     ok = ok & member(scope.sources, src) & member(scope.destinations, dst)
     ok = ok & (src != dst)
+    if level is not None:
+        # A pool's two ends may be on any levels: a connection leads from a
+        # unit to one that is computed after it.
+        ok = ok & (level[src] < level[dst])
     live = live_unit_mask(state.units)
     if live is not None:
         ok = ok & live[src] & live[dst]
     if bool(getattr(rule, "dedupe_live", False)):
         # Against the layer's own connections: another layer may join the
         # same two units.
-        ok = ok & dedupe_live(run, src, dst, num_units, None)
+        held = {name: jnp.concatenate([run[name] for run in runs]) for name in runs[0]}
+        ok = ok & dedupe_live(held, src, dst, num_units, None)
     scores = jnp.where(ok, score, jnp.float32(-jnp.inf))
     if bool(getattr(rule, "dedupe_step", False)):
         scores = dedupe_step(scores, src, dst)
@@ -196,17 +205,27 @@ def _grow_scope[GS](
     def init_one(s: jax.Array, d: jax.Array) -> dict[str, jax.Array]:
         return dict(rule.init(u_view, UnitIdx(s), UnitIdx(d), g).fields)
 
-    claim = GrowthClaim(
-        growable=growable,
-        # Every pair a layer may grow goes to a deeper level (checked when the
-        # network is built), so none breaks the order of the units.
-        violating=jnp.zeros((k,), jnp.bool_),
-        values=commit_values(static, init_one, top_src, top_dst),
-    )
-    grown_run, overflowed, _ = xla_claim(run, claim)
-    # What did not fit is dropped: the rule says `on_overflow = "drop"`.
-    committed = jnp.sum(growable & ~overflowed, dtype=jnp.int32)
-    return grown_run, committed
+    values = commit_values(static, init_one, top_src, top_dst)
+    grown: list[Columns] = []
+    committed = jnp.int32(0)
+    for run, place in zip(runs, scope.runs, strict=True):
+        # A connection is stored with those that leave its source's level.
+        here = growable
+        if level is not None:
+            here = here & (level[top_src] == place.bucket)
+        claim = GrowthClaim(
+            growable=here,
+            # Every pair a layer may grow goes to a deeper level (checked when
+            # the network is built, or above for a pool), so none breaks the
+            # order of the units.
+            violating=jnp.zeros((k,), jnp.bool_),
+            values=values,
+        )
+        grown_run, overflowed, _ = xla_claim(run, claim)
+        grown.append(grown_run)
+        # What did not fit is dropped: the rule says `on_overflow = "drop"`.
+        committed = committed + jnp.sum(here & ~overflowed, dtype=jnp.int32)
+    return grown, committed
 
 
 def _grow_weights[GS](
@@ -352,9 +371,13 @@ def build_layer_growth_phase[GS](
         store: Columns = dict(state.shared)
         total = jnp.int32(0)
         for scope in scopes:
-            span = (scope.run.start, scope.run.stop)
-            bucket = conns[scope.run.bucket]
-            run = {name: cut(column, span) for name, column in bucket.items()}
+            runs = [
+                {
+                    name: cut(column, (place.start, place.stop))
+                    for name, column in conns[place.bucket].items()
+                }
+                for place in scope.runs
+            ]
             always = (
                 getattr(scope.policy, "trigger", "every_step") == "every_step"
                 and interval == 1
@@ -362,29 +385,34 @@ def build_layer_growth_phase[GS](
 
             # Bound per iteration: each branch is traced inside this loop.
             def grow(
-                held: tuple[Columns, Columns], scope: GrowScope = scope
-            ) -> tuple[Columns, Columns, Int32[Array, ""]]:
+                held: tuple[list[Columns], Columns], scope: GrowScope = scope
+            ) -> tuple[list[Columns], Columns, Int32[Array, ""]]:
                 columns, weights = held
                 if proposes_weights(scope.policy):
-                    return _grow_weights(scope, static, state, columns, weights)
+                    # A layer that shares weights has one run (a pool shares none).
+                    one, weights, count = _grow_weights(
+                        scope, static, state, columns[0], weights
+                    )
+                    return [one], weights, count
                 grown, count = _grow_scope(scope, static, state, columns)
                 return grown, weights, count
 
             def skip(
-                held: tuple[Columns, Columns],
-            ) -> tuple[Columns, Columns, Int32[Array, ""]]:
+                held: tuple[list[Columns], Columns],
+            ) -> tuple[list[Columns], Columns, Int32[Array, ""]]:
                 return held[0], held[1], jnp.int32(0)
 
             if always:
-                grown_run, store, committed = grow((run, store))
+                grown_runs, store, committed = grow((runs, store))
             else:
-                grown_run, store, committed = jax.lax.cond(
-                    _fires(scope.policy, interval, state), grow, skip, (run, store)
+                grown_runs, store, committed = jax.lax.cond(
+                    _fires(scope.policy, interval, state), grow, skip, (runs, store)
                 )
-            conns[scope.run.bucket] = {
-                name: put(column, span, grown_run[name])
-                for name, column in bucket.items()
-            }
+            for place, grown_run in zip(scope.runs, grown_runs, strict=True):
+                conns[place.bucket] = {
+                    name: put(column, (place.start, place.stop), grown_run[name])
+                    for name, column in conns[place.bucket].items()
+                }
             total = total + committed
         new_state = dataclasses.replace(
             state, conns=tuple(conns), shared=store, grown=total

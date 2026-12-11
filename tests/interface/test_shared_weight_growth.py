@@ -101,7 +101,7 @@ def test_a_growth_scope_holds_where_the_layers_weights_are() -> None:
     assert first_scope.weights == (0, WEIGHTS)
     assert second_scope.weights == (WEIGHTS, D_OUT)
     # The rows of the second layer name the weights of its span.
-    run = second_scope.run
+    run = second_scope.runs[0]
     named = np.asarray(state.conns[run.bucket]["weight_index"])[run.start : run.stop]
     assert set(named.tolist()) == set(range(WEIGHTS, WEIGHTS + D_OUT))
 

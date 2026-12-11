@@ -102,6 +102,19 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 - `px.activations`: `identity`, `relu`, `tanh`, `sigmoid` and `ltu`, each a function
   and the derivative used going back. They are values, so policies made with them
   compare equal.
+- `px.layers.Pool(capacity=, grow=)`: connections grown between the units of any
+  layers. Called as `pool(sources=[x, h1], destinations=[h2, out])`, with a handle or a
+  list of handles on each side, it starts empty and its rule may connect any source to
+  any destination that is computed after it; a candidate that is not is vetoed (under
+  pipeline propagation any two units may be connected). Its slots are divided between
+  the levels of its sources in proportion to how many sources are on each, and a
+  candidate with no free slot on its source's level is dropped. `LayerView.random_pair`
+  draws a pair the layer may hold.
+- A layer that grows connections may start with none. `CreateConnections(capacity=n,
+  grow=rule)` called with a `where=` that is all false has `n` free slots, kept with the
+  connections that leave its sources, and what it grows is sent and trained as any other
+  connection, beside layers stored as rows or run dense. With no number of slots it is
+  still refused. This is the first stage of connections grown between any layers.
 - **Breaking:** `px.Config`, a network's configuration, given as
   `config = px.Config(...)`: `format`, `propagation`, `representation_optimization`,
   `unit_capacity`, `seed`, `capacity_headroom`, `capacity_align`, `max_levels`,

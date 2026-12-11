@@ -216,22 +216,35 @@ def check_growing_levels(record: Record, levels: np.ndarray | None) -> None:
             keep (pipeline propagation).
 
     Raises:
-        BuildError: If a layer given a growth rule has no connections, has
-            sources on several levels, or has a destination that is not deeper
-            than its sources.
+        BuildError: If a layer given a growth rule has no connections and no
+            number of slots (`capacity=`), has sources on several levels, or
+            has a destination that is not deeper than its sources.
     """
     for _, block in growing(record):
         rule = type(block.policies.grow).__name__
         what = f"{_show(block.path)} grows connections ({rule})"
-        if block.src.size == 0:
+        src, dst = ends(block)
+        slots = 0 if isinstance(block.capacity, Capacity) else block.capacity
+        if block.src.size == 0 and not (slots and src.size and dst.size):
             raise BuildError(
-                f"{what} and starts with none, so it has no slots to grow into "
-                f"and no level to keep them on. Give the layer connections to "
-                f"start from"
+                f"{what} and starts with none, so it has no slots to grow into. "
+                f"Give the layer a number of slots (capacity=), or connections "
+                f"to start from"
             )
         if levels is None:
             continue
-        src, dst = ends(block)
+        if block.pool:
+            # A pool's sources may be on several levels: a candidate that does
+            # not lead to a deeper unit is vetoed when it is proposed.
+            if levels[src].min() >= levels[dst].max():
+                raise BuildError(
+                    f"{what}, and no source of it is computed before any of its "
+                    f"destinations: its sources are on level "
+                    f"{int(levels[src].min())} and deeper, and its destinations "
+                    f"on level {int(levels[dst].max())} and shallower. A "
+                    f"connection leads from a unit to one computed after it"
+                )
+            continue
         on = np.unique(levels[src])
         if on.size > 1:
             raise BuildError(

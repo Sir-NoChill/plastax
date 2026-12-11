@@ -58,10 +58,15 @@ class BlockSpan:
             many as it has edges in each bucket. A number is at least `size`,
             and is only possible for a block whose edges all land in one
             bucket.
+        free: For a block with no edges that is to be grown into: its runs of
+            free slots, each as the bucket it is in and how many slots it has.
+            Its edges would otherwise say where it is stored. Empty for every
+            other block; given, `capacity` is their sum.
     """
 
     size: int
     capacity: int | None = None
+    free: tuple[tuple[int, int], ...] = ()
 
 
 def _window_column(
@@ -693,6 +698,14 @@ class NetworkBuilder[GS]:
                         f"from_edges: block {b} has {span.size} edges and a "
                         f"capacity of {span.capacity}"
                     )
+                if span.size == 0 and span.free:
+                    for bucket, _ in span.free:
+                        if not 0 <= bucket < num_buckets:
+                            raise ValueError(
+                                f"from_edges: block {b} has no edges and is given "
+                                f"bucket {bucket}; there are {num_buckets}"
+                            )
+                    continue
                 of_block = bucket_of_conn[block_ends[b] : block_ends[b + 1]]
                 in_buckets = np.unique(of_block).size
                 if in_buckets != 1:
@@ -730,6 +743,13 @@ class NetworkBuilder[GS]:
                 used = 0
                 for b, span in enumerate(blocks):
                     lo, hi = int(cuts[b]), int(cuts[b + 1])
+                    if span.size == 0 and span.free:
+                        # A block that starts empty: a run of free slots.
+                        for bucket, room in span.free:
+                            if bucket == level_idx and room:
+                                runs[b].append(Run(level_idx, used, used + room))
+                                used += room
+                        continue
                     if hi == lo:
                         continue
                     length = hi - lo if span.capacity is None else span.capacity

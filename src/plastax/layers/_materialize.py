@@ -43,7 +43,12 @@ from plastax._types import (
 from plastax.builder import BlockSpan, NetworkBuilder
 from plastax.distributed import refuse_sharded_layers
 from plastax.init import Fans
-from plastax.layers._growth import check_growing_levels, growing, proposes_per_layer
+from plastax.layers._growth import (
+    check_growing_levels,
+    growing,
+    proposes_per_layer,
+)
+from plastax.layers._growth import ends as handle_units
 from plastax.layers._module import BuildError, _show
 from plastax.layers._record import ConnBlock, Record
 from plastax.layers._resolve import resolve
@@ -339,6 +344,9 @@ def _spans[GS](
             sources are on more than one level.
     """
     counted = [b for b in record.blocks if not isinstance(b.capacity, Capacity)]
+    # A layer that grows and starts with no connections: its slots go with the
+    # connections that leave its sources, as runs of (bucket, slots).
+    free: dict[int, tuple[tuple[int, int], ...]] = {}
     grow = net.resolved().grow_conn
     if grow is not None:
         if counted:
@@ -365,6 +373,14 @@ def _spans[GS](
         )
         for block in counted:
             on = np.unique(levels[block.src])
+            if block.pool:
+                free[id(block)] = _pool_runs(block, levels)
+                continue
+            if on.size == 0 and _starts_empty(block):
+                on = np.unique(levels[handle_units(block)[0]])
+                if on.size == 1:
+                    free[id(block)] = ((int(on[0]), _slots(block)),)
+                    continue
             if on.size == 0:
                 raise BuildError(
                     f"{_show(block.path)} is given capacity={block.capacity} and "
@@ -381,13 +397,80 @@ def _spans[GS](
                     f"between them is not decided yet. Leave the capacity out, "
                     f"or give each level's sources a layer of its own"
                 )
+    if net.config.propagation is Propagation.PIPELINE:
+        # One bucket holds every connection.
+        free = {
+            id(block): ((0, _slots(block)),)
+            for block in counted
+            if _starts_empty(block)
+        }
     return [
         BlockSpan(
             int(block.src.size),
             None if isinstance(block.capacity, Capacity) else int(block.capacity),
+            free.get(id(block), ()),
         )
         for block in record.blocks
     ]
+
+
+def _slots(block: ConnBlock) -> int:
+    """How many slots a block given a number as its capacity has."""
+    assert not isinstance(block.capacity, Capacity)
+    return int(block.capacity)
+
+
+def _pool_runs(block: ConnBlock, levels: np.ndarray) -> tuple[tuple[int, int], ...]:
+    """Divide a pool's slots between the levels of its sources.
+
+    A connection is stored with those that leave its source's level. Only a
+    level with a destination deeper than it can hold a connection, and each
+    such level is given slots in proportion to how many of the pool's sources
+    are on it. The slots that division leaves over go one each to the levels
+    with the largest remainders, the shallower first.
+
+    Args:
+        block: The pool's block.
+        levels: The level of every unit.
+
+    Returns:
+        A run for each level that is given slots, as the level and how many.
+        Empty if no source is on a shallower level than any destination; that
+        is refused with the other checks on a layer that grows.
+    """
+    sources, destinations = handle_units(block)
+    deepest = int(levels[destinations].max())
+    on, count = np.unique(levels[sources], return_counts=True)
+    count = count[on < deepest]
+    on = on[on < deepest]
+    if on.size == 0:
+        return ()
+    share = _slots(block) * count / count.sum()
+    slots = np.floor(share).astype(np.int64)
+    left = _slots(block) - int(slots.sum())
+    for k in np.argsort(-(share - slots), kind="stable")[:left]:
+        slots[k] += 1
+    return tuple((int(level), int(n)) for level, n in zip(on, slots, strict=True) if n)
+
+
+def _starts_empty(block: ConnBlock) -> bool:
+    """Whether a block is a growing layer with slots and no connections yet.
+
+    Args:
+        block: A block given a number as its capacity.
+
+    Returns:
+        True if it has a growth rule, a capacity above 0, the units of its two
+        handles, and no connections.
+    """
+    return (
+        block.policies.grow is not None
+        and block.src.size == 0
+        and block.src_ids is not None
+        and block.src_ids.size > 0
+        and not isinstance(block.capacity, Capacity)
+        and block.capacity > 0
+    )
 
 
 def _check_growth[GS](

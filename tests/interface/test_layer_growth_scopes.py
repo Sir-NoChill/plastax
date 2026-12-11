@@ -111,11 +111,11 @@ def test_each_growing_layer_has_its_run_and_its_two_ends() -> None:
     assert (middle.sources, middle.destinations) == (UnitRun(5, (4,)), UnitRun(9, (3,)))
     assert (head.sources, head.destinations) == (UnitRun(9, (3,)), UnitRun(12, (2,)))
     # Each layer's sources are on one level, so each has one run, in that bucket.
-    assert static.layout.conn_runs[1] == (middle.run,)
-    assert static.layout.conn_runs[2] == (head.run,)
-    assert (middle.run.bucket, head.run.bucket) == (1, 2)
-    assert middle.run.stop - middle.run.start == 20
-    assert head.run.stop - head.run.start == 6
+    assert static.layout.conn_runs[1] == (middle.runs[0],)
+    assert static.layout.conn_runs[2] == (head.runs[0],)
+    assert (middle.runs[0].bucket, head.runs[0].bucket) == (1, 2)
+    assert middle.runs[0].stop - middle.runs[0].start == 20
+    assert head.runs[0].stop - head.runs[0].start == 6
 
 
 def test_one_rule_on_two_layers_is_two_scopes() -> None:
@@ -130,7 +130,7 @@ def test_one_rule_on_two_layers_is_two_scopes() -> None:
     one, two = scopes(net, materialized(net)).grow_conn
 
     assert one.policy is two.policy
-    assert one.run != two.run and one.sources != two.sources
+    assert one.runs[0] != two.runs[0] and one.sources != two.sources
 
 
 def test_a_layer_with_growth_keeps_the_layout_and_the_other_scopes() -> None:
@@ -169,7 +169,7 @@ def test_ends_that_are_not_consecutive_are_kept_as_ids() -> None:
 
     assert scope.sources == (5, 7, 9)
     assert scope.destinations == UnitRun(10, (2,))
-    assert scope.run == Run(1, scope.run.start, scope.run.start + 6)
+    assert scope.runs[0] == Run(1, scope.runs[0].start, scope.runs[0].start + 6)
 
 
 # --------------------------------------------------------------------------- #
@@ -221,7 +221,7 @@ def test_levels_are_not_asked_of_a_pipeline_network() -> None:
 
     (scope,) = scopes(net, materialized(net)).grow_conn
 
-    assert scope.run.bucket == 0 and scope.sources == UnitRun(5, (4,))
+    assert scope.runs[0].bucket == 0 and scope.sources == UnitRun(5, (4,))
 
 
 def test_a_destination_that_is_not_deeper_is_refused() -> None:

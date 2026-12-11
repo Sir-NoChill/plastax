@@ -20,10 +20,10 @@ from typing import TYPE_CHECKING, Any, Literal
 import jax
 import numpy as np
 
-from plastax._types import Format
+from plastax._types import Format, Propagation
 from plastax.layers._growth import ends, growing, population, store_spans
 from plastax.layers._module import BuildError, _show
-from plastax.layers._record import Record
+from plastax.layers._record import ConnBlock, Record
 from plastax.layers._resolve import PolicyTable, _same, resolve
 from plastax.state import NetworkStatic, Pooling, Run, Span, UnitRun
 
@@ -218,8 +218,9 @@ class GrowScope:
     Attributes:
         policy: The layer's growth rule.
         path: The layer's path, for messages and for the rule's random stream.
-        run: The layer's one run of slots. What the rule grows is stored in its
-            free slots and nowhere else.
+        runs: The layer's runs of slots: one, but for a pool, which has one
+            for each level of its sources that has slots. What the rule grows
+            is stored in their free slots and nowhere else.
         sources: The units a connection it grows may start from: those of the
             handle the layer was called with.
         destinations: The units one may end at: those of the handle the layer
@@ -228,14 +229,20 @@ class GrowScope:
             weight in the store of shared weights and how many it has. Its
             rule grows weights, at every use. None for a layer that shares
             none.
+        by_level: Whether a candidate is tested against the levels of its two
+            ends, which a pool's are under topological propagation: one that
+            does not lead to a deeper unit is vetoed, and one that does is
+            stored in the run on its source's level. For every other layer the
+            build has checked that every pair leads deeper.
     """
 
     policy: Any
     path: tuple[str, ...]
-    run: Run
+    runs: tuple[Run, ...]
     sources: UnitRun | tuple[int, ...]
     destinations: UnitRun | tuple[int, ...]
     weights: tuple[int, int] | None = None
+    by_level: bool = False
 
 
 @dataclass(frozen=True)
@@ -383,6 +390,24 @@ def _receiving_groups(
     return policies, combines, index, of_unit
 
 
+def _receiving(block: ConnBlock, end: str) -> np.ndarray:
+    """The units at one end of a block that its connections may be sent to.
+
+    Args:
+        block: A block of connections.
+        end: `"src"` or `"dst"`.
+
+    Returns:
+        The units at that end of its connections. For a layer that grows, the
+        units of its handle: what it grows may reach any of them, and it may
+        start with no connections.
+    """
+    of_handle = getattr(block, f"{end}_ids")
+    if block.policies.grow is None or of_handle is None:
+        return getattr(block, end)
+    return np.asarray(of_handle).reshape(-1)
+
+
 @dataclass(frozen=True)
 class Mixed:
     """A block of connections sent to units that reduce in different ways.
@@ -420,7 +445,7 @@ def mixed(table: PolicyTable, record: Record) -> list[Mixed]:
         for block, cells in zip(record.blocks, table.conns, strict=True):
             if getattr(cells, name) is None:
                 continue
-            reached = np.unique(of_unit[getattr(block, end)])
+            reached = np.unique(of_unit[_receiving(block, end)])
             reached = reached[reached >= 0]
             if reached.size > 1:
                 found.append(
@@ -587,7 +612,7 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
                 if cell is None or not _same(cell, policy):
                     into_of.append(-1)
                     continue
-                reached = np.unique(of_unit[getattr(block, end)])
+                reached = np.unique(of_unit[_receiving(block, end)])
                 reached = reached[reached >= 0]
                 if reached.size > 1:
                     raise BuildError(
@@ -623,6 +648,8 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
             for policy in _distinct([network, *blocks])
         )
 
+    topological = net.config.propagation is not Propagation.PIPELINE
+
     def growth() -> tuple[GrowScope, ...]:
         """The growth of each layer given a rule: its run and its two ends."""
         found: list[GrowScope] = []
@@ -631,7 +658,7 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
             if is_dense[k]:
                 continue  # It has no slots: `grow_dense`.
             runs = layout.conn_runs[k]
-            if len(runs) != 1:
+            if len(runs) != 1 and not block.pool:
                 raise BuildError(
                     f"{_show(block.path)} grows connections "
                     f"({type(block.policies.grow).__name__}) and has "
@@ -642,10 +669,11 @@ def scopes(net: type[Network[Any]], static: NetworkStatic) -> Scopes:
                 GrowScope(
                     block.policies.grow,
                     block.path,
-                    runs[0],
+                    tuple(runs),
                     population(src),
                     population(dst),
                     in_store.get(k),
+                    block.pool and topological,
                 )
             )
         return tuple(found)

@@ -109,6 +109,10 @@ class ConnBlock:
             ascending: connection `k` is at `np.unravel_index(place[k], shape)`.
         native: None, or the tensor operation the block is when it is hinted
             `plastax.Format.DENSE` and is not the plain product of its handles.
+        pool: Whether the block is a `plastax.layers.Pool`: it starts with no
+            connections, `src_ids` and `dst_ids` are the units of all its
+            source and destination handles, and its sources may be on several
+            levels.
     """
 
     path: tuple[str, ...]
@@ -124,6 +128,7 @@ class ConnBlock:
     dst_ids: np.ndarray | None = None
     place: np.ndarray | None = None
     native: Native | None = None
+    pool: bool = False
 
     def weight_of(self, k: np.ndarray) -> np.ndarray:
         """Give the weight each of some of the block's connections uses.

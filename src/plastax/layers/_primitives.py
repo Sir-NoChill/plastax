@@ -11,6 +11,7 @@ takes that kind's policy directly, not a pair.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -413,6 +414,142 @@ class CreateConnections(Module):
                     f"(the first at {tuple(int(i) for i in at)}). Every weight a "
                     f"layer has is used at least once when it is built"
                 )
+
+
+class Pool(CreateConnections):
+    """Connections grown between the units of any layers. Creates none itself.
+
+    A pool starts empty and is filled by its growth rule, which may connect any
+    of the pool's sources to any of its destinations, whatever layers made
+    them:
+
+    ```python
+    self.cross = px.layers.Pool(capacity=4096, grow=Anywhere())
+    ...
+    self.cross(sources=[x, h1, h2], destinations=[h2, out])
+    ```
+
+    Under topological propagation a connection leads from a unit to one that is
+    computed after it, so a candidate that does not is vetoed, as a score of
+    minus infinity is. `LayerView.random_pair` draws only pairs the pool may
+    hold. Under pipeline propagation any two units may be connected.
+
+    The pool has `capacity` slots and never more: a candidate with no free slot
+    is dropped. A connection is stored with those that leave units on its
+    source's level, so the slots are divided between the levels of the pool's
+    sources, in proportion to how many of its sources are on each, and a
+    candidate is dropped when its own level's slots are full.
+
+    Args:
+        capacity: How many connection slots the pool has.
+        grow: The rule that fills it (a `ProposeAddConnPolicy` or a
+            `ScoreAddConnPolicy`).
+        prune: The connection pruning policy (a `PruneConnPolicy`).
+        init: Not used by a pool: a grown connection has the values its
+            rule's `init` writes.
+        forward: The policy that maps each connection to a value for its
+            destination (a `ForwardConnPolicy`).
+        backward: The same for its source (a `BackwardConnPolicy`).
+        update: The connection update (an `UpdateConnPolicy`).
+
+    Each policy may be left out to take the network's, but for `grow`.
+
+    Raises:
+        BuildError: If `capacity` is not a number of slots above 0, or `grow`
+            is not given.
+    """
+
+    def __init__(
+        self,
+        *,
+        capacity: int,
+        grow: ScoreAddConnPolicy[Any] | ProposeAddConnPolicy[Any],
+        prune: Given[PruneConnPolicy[Any]] = INHERIT,
+        init: Initializer | None = None,
+        forward: Given[ForwardConnPolicy[Any, Any]] = INHERIT,
+        backward: Given[BackwardConnPolicy[Any, Any]] = INHERIT,
+        update: Given[UpdateConnPolicy[Any, Any]] = INHERIT,
+    ) -> None:
+        if isinstance(capacity, Capacity) or capacity == 0:
+            raise BuildError(
+                f"Pool(capacity=...) is the number of slots the pool has, a "
+                f"whole number above 0; got {capacity!r}. A pool starts with no "
+                f"connections, so it has no size of its own"
+            )
+        if grow is None or grow is INHERIT:
+            raise BuildError(
+                "Pool(grow=...) is the rule that fills it, and a pool has no "
+                "connections but those its rule grows; give it a growth policy"
+            )
+        super().__init__(
+            init=init,
+            capacity=capacity,
+            forward=forward,
+            backward=backward,
+            update=update,
+            prune=prune,
+            grow=grow,
+        )
+
+    def __call__(  # ty: ignore[incompatible-method-override]
+        self,
+        sources: Units | Sequence[Units],
+        destinations: Units | Sequence[Units],
+    ) -> None:
+        """Say which units the pool may connect.
+
+        Args:
+            sources: The units a connection may start from: a handle, or
+                several.
+            destinations: The units one may end at: a handle, or several.
+
+        Raises:
+            TypeError: If something given is not a handle.
+            BuildError: If no source or no destination is given, or the
+                handles come from different traces.
+        """
+        ends: list[np.ndarray] = []
+        record = None
+        for name, given in (("sources", sources), ("destinations", destinations)):
+            handles = [given] if isinstance(given, Units) else list(given)
+            for handle in handles:
+                if not isinstance(handle, Units):
+                    raise TypeError(
+                        f"Pool is called with handles, or lists of handles, as "
+                        f"its {name}; got {type(handle).__name__}"
+                    )
+                if record is not None and handle._record is not record:
+                    raise BuildError("the handles come from different traces")
+                record = handle._record
+            ids = [np.asarray(handle.ids).reshape(-1) for handle in handles]
+            ends.append(
+                np.unique(np.concatenate(ids)) if ids else np.zeros(0, np.int32)
+            )
+        if record is None:
+            raise BuildError("Pool was given no sources and no destinations")
+        path = record._claim(self)
+        for name, ids in zip(("sources", "destinations"), ends, strict=True):
+            if ids.size == 0:
+                raise BuildError(f"{_show(path)} was given no {name}")
+        none = np.zeros(0, ends[0].dtype)
+        record._add_block(
+            ConnBlock(
+                path,
+                none,
+                none,
+                (0,),
+                self.init,
+                self.policies,
+                self.capacity,
+                None,
+                self.hint,
+                ends[0],
+                ends[1],
+                None,
+                None,
+                True,
+            )
+        )
 
 
 def _weight_shape(

@@ -14,7 +14,7 @@ from typing import Any, TypeVar
 
 import jax.numpy as jnp
 import numpy as np
-from jaxtyping import Array, Int32, Shaped
+from jaxtyping import Array, Bool, Int32, Shaped
 
 from plastax._types import (
     WEIGHT_INDEX,
@@ -226,6 +226,31 @@ type Population = UnitRun | tuple[int, ...]
 """The units at one end of a layer: a run of consecutive ids, or the ids."""
 
 
+def _ids(population: Population) -> Int32[Array, " n"]:
+    """The unit ids of a population, ascending."""
+    if isinstance(population, UnitRun):
+        size = int(np.prod(population.shape))
+        return jnp.int32(population.start) + jnp.arange(size, dtype=jnp.int32)
+    return jnp.asarray(sorted(population), jnp.int32)
+
+
+def _draw_where(allowed: Bool[Array, " n"], rng: Rng) -> Int32[Array, ""]:
+    """Draw the position of one true element, each equally likely.
+
+    Args:
+        allowed: Which positions may be drawn.
+        rng: The draw stream; one draw is taken from it.
+
+    Returns:
+        The position. With none allowed it is position 0, which the caller's
+        candidate is then vetoed for.
+    """
+    before = jnp.cumsum(allowed.astype(jnp.int32))
+    count = before[-1]
+    k = jnp.minimum((rng.uniform() * count).astype(jnp.int32), count - 1)
+    return jnp.argmax(before > k).astype(jnp.int32)
+
+
 def _count(population: Population) -> int:
     """How many units a population has."""
     if isinstance(population, UnitRun):
@@ -265,6 +290,9 @@ class LayerView:
     # For a layer that shares weights: the first of its weights in the store,
     # and how many it has.
     _weights: tuple[int, int] | None = None
+    # For a pool under topological propagation: the level of every unit of the
+    # network. A pair it may hold leads from a unit to a deeper one.
+    _levels: Int32[Array, " units"] | None = None
 
     @property
     def num_sources(self) -> int:
@@ -346,6 +374,35 @@ class LayerView:
         if self._weights is None:
             return self.weight(jnp.int32(0))
         return self.weight(rng.uniform_int(self.num_weights).astype(jnp.int32))
+
+    def random_pair(self, rng: Rng) -> tuple[UnitIdx, UnitIdx]:
+        """Draw a source and a destination that the layer may connect.
+
+        For a layer, every one of its sources may be connected to every one of
+        its destinations, and this is `random_source` and `random_destination`.
+        A pool (`plastax.layers.Pool`) may only hold a connection that leads to
+        a unit computed after its source, and two draws made apart would often
+        give a pair that is vetoed. Here the source is drawn from those that
+        have such a destination, each equally likely, and the destination from
+        those computed after it, each equally likely. So a pair whose source
+        has few destinations is drawn more often than one whose source has
+        many.
+
+        Args:
+            rng: The proposal's draw stream; two draws are taken from it.
+
+        Returns:
+            The source and the destination.
+        """
+        if self._levels is None:
+            return self.random_source(rng), self.random_destination(rng)
+        sources = _ids(self._sources)
+        destinations = _ids(self._destinations)
+        deep = self._levels[destinations]
+        shallow = self._levels[sources]
+        src = sources[_draw_where(shallow < jnp.max(deep), rng)]
+        dst = destinations[_draw_where(deep > self._levels[src], rng)]
+        return UnitIdx(src), UnitIdx(dst)
 
     def random_destination(self, rng: Rng) -> UnitIdx:
         """Draw one destination of the layer, each equally likely.

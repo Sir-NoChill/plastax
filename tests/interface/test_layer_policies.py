@@ -348,13 +348,12 @@ class Anywhere:
 class Regrow:
     """A rule for one layer: random pairs of the layer's two ends."""
 
-    proposer = "per_layer"
-    proposals_per_proposer = 4
-    on_overflow = "drop"
+    candidates = 4
 
     def propose(
-        self, u: px.UnitView, layer: px.LayerView, j: Any, g: Any, rng: Any
+        self, u: px.UnitView, layer: px.LayerView, j: Any, g: Any
     ) -> px.policies.Proposal:
+        rng = layer.rng(j)
         return px.policies.Proposal(
             src=layer.random_source(rng),
             dst=layer.random_destination(rng),

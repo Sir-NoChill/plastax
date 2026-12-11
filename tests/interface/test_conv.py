@@ -256,7 +256,7 @@ def test_pruning_per_weight_removes_a_kernel_entry_at_every_position() -> None:
 def test_a_removed_kernel_entry_is_grown_back_where_it_was() -> None:
     shape, features, kernel = (5, 5, 2), 2, (3, 3)
     x, weights = data(shape, features, kernel)
-    rule = growth.rule(proposals_per_proposer=weights.size)
+    rule = growth.rule(candidates=weights.size)
     conv = Conv(
         features,
         kernel,

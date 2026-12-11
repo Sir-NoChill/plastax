@@ -89,11 +89,9 @@ def deepr(*, regrow: bool) -> SimpleNamespace:
 
     @px.policy
     class RandomRegrow(p.ProposeAddConnPolicy[Globals]):
-        proposer = px.Proposer.PER_LAYER
-        proposals_per_proposer = 256
+        candidates = 256
         dedupe_live = True
         dedupe_step = True
-        on_overflow = px.Overflow.DROP
 
         def propose(self, u: Any, layer: Any, j: Any, g: Any) -> Any:
             rng = self.rng(g, j)

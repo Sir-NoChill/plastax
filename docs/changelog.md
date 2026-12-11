@@ -102,6 +102,14 @@ Fused Triton kernels for the streaming churn step, plus release preparation.
 - `px.activations`: `identity`, `relu`, `tanh`, `sigmoid` and `ltu`, each a function
   and the derivative used going back. They are values, so policies made with them
   compare equal.
+- **Breaking:** a layer's growth rule names no proposer. Given to a layer or a pool as
+  `grow=`, a `ProposeAddConnPolicy` says `candidates` (how many it proposes in a step)
+  and writes `propose(self, u, where, j, g)`; a candidate's random numbers are
+  `where.rng(j)`, the layer's own stream, and `j` is a `px.ProposalIdx`. `proposer =
+  "per_layer"`, `on_overflow = "drop"`, `proposals_per_proposer` and the `rng` argument
+  are gone from a layer's rule, and one that still has them is refused, saying what to
+  remove. A layer's slots are fixed, so what does not fit is dropped with nothing said.
+  The network's own rule keeps its proposers.
 - `px.layers.Pool(capacity=, grow=)`: connections grown between the units of any
   layers. Called as `pool(sources=[x, h1], destinations=[h2, out])`, with a handle or a
   list of handles on each side, it starts empty and its rule may connect any source to

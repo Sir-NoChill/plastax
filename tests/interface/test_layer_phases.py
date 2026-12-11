@@ -936,7 +936,7 @@ class GrowAnywhere(px.policies.ScoreAddConnPolicy[None]):
         return px.ConnWrite.of((px.WEIGHT, 0.0))
 
 
-def test_a_layers_growth_rule_has_to_say_it_drops_what_does_not_fit() -> None:
+def test_a_layers_growth_rule_may_not_cap_by_level() -> None:
     # What a layer's growth does when it runs is in `test_layer_growth.py`.
     net = network(three_layers(grow=px.policies.Grow(conn=GrowAnywhere())))
 
@@ -945,7 +945,7 @@ def test_a_layers_growth_rule_has_to_say_it_drops_what_does_not_fit() -> None:
 
     message = str(refused.value)
     assert "middle.weight  (connections)" in message
-    assert "GrowAnywhere" in message and "on_overflow is 'flag'" in message
+    assert "GrowAnywhere" in message and "sets max_new_per_level" in message
 
 
 # --------------------------------------------------------------------------- #

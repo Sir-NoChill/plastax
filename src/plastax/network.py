@@ -796,7 +796,7 @@ def _refuse_layer_policies(
                 and not (o.kind == "connections" and grows_per_layer(o.policy))
             ],
             "Growth that belongs to one layer is run for connections, with a "
-            'rule that proposes for the layer (`proposer = "per_layer"`) or a '
+            "rule that proposes for the layer or a "
             "rule that scores the pairs of the layer's two ends. The growth of "
             "a layer's units, and a layer whose units are left out of the "
             "network's growth of units, are not run yet (layer policies, stages "
@@ -1450,6 +1450,14 @@ def _validate_propose_rule(
             f"{cls.__name__}.grow.conn.num_proposals was renamed: declare "
             "`proposals_per_proposer` (int >= 1) on the propose rule instead."
         )
+    if hasattr(ac, "candidates") and not hasattr(ac, "proposals_per_proposer"):
+        raise TypeError(
+            f"{cls.__name__}.grow.conn says `candidates`, as a layer's rule "
+            f"does: it proposes between one layer's sources and destinations. "
+            f"Give the rule to that layer, or to a `px.layers.Pool`, as "
+            f"`grow=`. The network's own rule says `proposer` and "
+            f"`proposals_per_proposer`."
+        )
     n: object = getattr(ac, "proposals_per_proposer", None)
     if not isinstance(n, int) or isinstance(n, bool) or n < 1:
         raise TypeError(
@@ -1457,13 +1465,6 @@ def _validate_propose_rule(
             f"int >= 1; got {n!r}"
         )
     proposer = getattr(ac, "proposer", "per_unit")
-    if proposer == "per_layer":
-        raise TypeError(
-            f'{cls.__name__}.grow.conn.proposer is "per_layer", which proposes '
-            f"between one layer's sources and destinations. Give the rule to "
-            f"that layer, as `grow=px.policies.Grow(conn=...)`; the network's "
-            f"own rule proposes with one of {sorted(_PROPOSE_ARITY)}."
-        )
     if not isinstance(proposer, str) or proposer not in _PROPOSE_ARITY:
         raise TypeError(
             f"{cls.__name__}.grow.conn.proposer must be one of "

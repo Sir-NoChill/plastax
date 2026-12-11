@@ -34,13 +34,12 @@ STEPS = 30
 class RandomRegrow:
     """DeepR's regrowth: random pairs of the layer it does not have, at zero."""
 
-    proposer = "per_layer"
-    proposals_per_proposer = 8
-    on_overflow = "drop"
+    candidates = 8
     dedupe_live = True
     dedupe_step = True
 
-    def propose(self, u: Any, layer: px.LayerView, j: Any, g: Any, rng: Any) -> Any:
+    def propose(self, u: Any, layer: px.LayerView, j: Any, g: Any) -> Any:
+        rng = layer.rng(j)
         return px.policies.Proposal(
             layer.random_source(rng), layer.random_destination(rng), rng.uniform()
         )

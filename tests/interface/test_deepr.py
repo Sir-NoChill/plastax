@@ -83,11 +83,9 @@ class SignCrossPrune(px.policies.PruneConnPolicy[Globals]):
 
 @px.policy
 class RandomRegrow(px.policies.ProposeAddConnPolicy[Globals]):
-    proposer = px.Proposer.PER_LAYER
-    proposals_per_proposer = 256
+    candidates = 256
     dedupe_live = True
     dedupe_step = True
-    on_overflow = px.Overflow.DROP
 
     def propose(
         self, u: px.UnitView, layer: px.LayerView, j: px.ProposalIdx, g: Globals

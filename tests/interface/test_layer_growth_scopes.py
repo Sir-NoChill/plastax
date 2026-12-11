@@ -36,11 +36,10 @@ class WeightedSum:
 
 
 class Regrow:
-    proposer = "per_layer"
-    proposals_per_proposer = 4
-    on_overflow = "drop"
+    candidates = 4
 
-    def propose(self, u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+    def propose(self, u: Any, layer: Any, j: Any, g: Any) -> Any:
+        rng = layer.rng(j)
         return px.policies.Proposal(
             layer.random_source(rng), layer.random_destination(rng), rng.uniform()
         )

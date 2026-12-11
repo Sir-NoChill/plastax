@@ -229,8 +229,11 @@ def build_add_conn_phase[GS](
     when_fn = getattr(ac, "when", None)
     on_overflow = str(getattr(ac, "on_overflow", "flag"))
     proposer = str(getattr(ac, "proposer", "per_unit")) if use_propose else ""
+    # Read from the rule, which the network's checks have passed.
     num_proposals = (
-        ac.proposals_per_proposer if isinstance(ac, ProposeAddConnPolicy) else 0
+        int(getattr(ac, "proposals_per_proposer", 0))
+        if isinstance(ac, ProposeAddConnPolicy)
+        else 0
     )
     total_conn_slots = sum(static.level_capacities)
 

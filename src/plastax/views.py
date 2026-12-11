@@ -9,7 +9,7 @@ pure and 'vmap'-able.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, TypeVar
 
 import jax.numpy as jnp
@@ -293,6 +293,32 @@ class LayerView:
     # For a pool under topological propagation: the level of every unit of the
     # network. A pair it may hold leads from a unit to a deeper one.
     _levels: Int32[Array, " units"] | None = None
+    # The layer's draw stream for one candidate of this step.
+    _stream: Callable[[Any], Rng] | None = None
+
+    def rng(self, j: Any) -> Rng:
+        """Give the layer's random numbers for one candidate in this step.
+
+        The stream is drawn from the network's seed, the step, the layer and
+        the candidate's number: another layer given the same rule, another
+        candidate and another step each give other numbers, and the same four
+        give the same numbers again. Each draw from the stream that is returned
+        is a new number; calling `rng` again starts the stream again.
+
+        Args:
+            j: The candidate's number, as `propose` was handed it.
+
+        Returns:
+            The stream (`plastax.rng.Rng`): `uniform()`, `normal()`,
+            `uniform_int(n)`, `bernoulli(p)`.
+        """
+        if self._stream is None:
+            _refuse(
+                "This view was made outside a step, so it has no seed and no "
+                "step to draw from."
+            )
+        assert self._stream is not None
+        return self._stream(j)
 
     @property
     def num_sources(self) -> int:

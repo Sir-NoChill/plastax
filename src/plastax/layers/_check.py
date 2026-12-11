@@ -18,6 +18,7 @@ run shows everything there is to fix.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -749,8 +750,11 @@ def _proposals(tracer: _Tracer, record: Record) -> list[Fault]:
         )
 
         def call(u: UnitView, c: ConnView, g: Any, i: Any, x: Any) -> Any:
-            rng = Rng.for_site(0, i, 1, i.astype(np.uint32), i)
-            return rule.propose(u, view, i, g, rng)  # noqa: B023 - called at once
+            seen = dataclasses.replace(
+                view,  # noqa: B023 - called at once
+                _stream=lambda j: Rng.for_site(0, j, 1, j.astype(np.uint32), j),
+            )
+            return rule.propose(u, seen, i, g)  # noqa: B023 - called at once
 
         said, error, first = tracer.run(rule, "propose", call, _describe_proposal)
         if not first:

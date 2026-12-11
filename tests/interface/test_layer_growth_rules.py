@@ -1,7 +1,7 @@
 """What a layer's growth rule may say, checked when the network is built.
 
 Plan `plans/20261126T202354Z-layer-growth.md` (workspace root), L1, L6, L9 and stage 1.
-A layer's rule is a `ProposeAddConnPolicy` whose proposer is the layer. A rule that
+A layer's rule is a `ProposeAddConnPolicy` that names no proposer. A rule that
 passes these checks builds; what it then grows is in `test_layer_growth.py`.
 """
 
@@ -33,13 +33,12 @@ class WeightedSum:
 class Regrow:
     """A layer's rule as the plan writes it: random pairs of the layer's ends."""
 
-    proposer = "per_layer"
-    proposals_per_proposer = 4
-    on_overflow = "drop"
+    candidates = 4
 
     def propose(
-        self, u: Any, layer: px.LayerView, j: Any, g: Any, rng: Any
+        self, u: Any, layer: px.LayerView, j: Any, g: Any
     ) -> px.policies.Proposal:
+        rng = layer.rng(j)
         return px.policies.Proposal(
             src=layer.random_source(rng),
             dst=layer.random_destination(rng),
@@ -90,32 +89,39 @@ def test_a_rule_a_layer_can_run_builds() -> None:
     assert builds(Regrow())
 
 
-@pytest.mark.parametrize("proposer", [None, "per_unit", "per_connection", "global"])
-def test_a_layers_rule_proposes_for_the_layer(proposer: str | None) -> None:
+@pytest.mark.parametrize("proposer", ["per_unit", "per_connection", "global"])
+def test_a_layers_rule_names_no_proposer(proposer: str) -> None:
     message = refusal(rule(proposer=proposer))
 
     assert "Net has a growth rule on a layer that a layer cannot run." in message
     assert "middle.weight  (connections)" in message
-    assert f"grow     Regrow   proposer is {proposer or 'per_unit'!r}" in message
-    assert 'set `proposer = "per_layer"`' in message and "px.LayerView" in message
+    assert f"grow     Regrow   proposer is {proposer!r}" in message
+    assert "names no proposer" in message and "px.LayerView" in message
 
 
-def test_a_layers_propose_takes_the_layer() -> None:
-    def propose(self: Any, u: Any, j: Any, g: Any, rng: Any) -> Any:
+def test_a_layers_propose_takes_the_layer_and_not_its_random_numbers() -> None:
+    def propose(self: Any, u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
         raise AssertionError
 
     message = refusal(rule(propose=propose))
 
-    assert "propose takes 4 arguments after self" in message
-    assert "propose(self, u, layer, j, g, rng)" in message
+    assert "propose takes 5 arguments after self" in message
+    assert "propose(self, u, where, j, g)" in message and "where.rng(j)" in message
 
 
-@pytest.mark.parametrize("overflow", [None, "flag", "error"])
-def test_a_layers_rule_says_it_drops_what_does_not_fit(overflow: str | None) -> None:
+def test_a_layers_rule_says_its_number_of_candidates() -> None:
+    message = refusal(rule(candidates=None, proposals_per_proposer=4))
+
+    assert "grow     Regrow   sets proposals_per_proposer" in message
+    assert "as `candidates`" in message
+
+
+@pytest.mark.parametrize("overflow", ["drop", "flag", "error"])
+def test_a_layers_rule_does_not_say_what_overflows(overflow: str) -> None:
     message = refusal(rule(on_overflow=overflow))
 
-    assert f"grow     Regrow   on_overflow is {overflow or 'flag'!r}" in message
-    assert 'set `on_overflow = "drop"`' in message
+    assert f"grow     Regrow   on_overflow is {overflow!r}" in message
+    assert "drops what does not fit" in message and "Remove `on_overflow`" in message
 
 
 @pytest.mark.parametrize(
@@ -140,7 +146,7 @@ def test_an_attribute_that_places_growth_by_level_is_refused(
 @pytest.mark.parametrize(
     ("attributes", "said"),
     [
-        ({"proposals_per_proposer": 0}, "proposals_per_proposer is 0"),
+        ({"candidates": 0}, "candidates is 0"),
         ({"selection": "best"}, "selection is 'best'"),
         ({"selection": "top_k"}, 'selection is "top_k" with no max_new_per_step'),
         ({"selection": "threshold"}, "with no threshold(g) method"),
@@ -175,7 +181,7 @@ def test_every_problem_of_every_layer_is_listed_once() -> None:
             bad = rule(on_overflow="flag", max_level_gap=2, direction="deeper")
             self.first = Dense(4, bias=False, grow=px.policies.Grow(conn=bad))
             self.middle = Dense(
-                3, bias=False, grow=px.policies.Grow(conn=rule(on_overflow=None))
+                3, bias=False, grow=px.policies.Grow(conn=rule(on_overflow="flag"))
             )
 
         def __call__(self, x: Units) -> Units:
@@ -193,14 +199,13 @@ def test_every_problem_of_every_layer_is_listed_once() -> None:
     assert message.count("first.weight  (connections)") == 1
     assert message.count("middle.weight  (connections)") == 1
     assert message.count("on_overflow is 'flag'") == 2
-    assert message.count('set `on_overflow = "drop"`') == 1
+    assert message.count("Remove `on_overflow`.") == 1
     assert message.count("Remove the attribute.") == 1
 
 
 class Scores:
     """A scoring rule a layer can run: the best two pairs a step."""
 
-    on_overflow = "drop"
     max_new_per_step = 2
 
     def score(self, u: Any, src: Any, dst: Any, g: Any) -> Any:
@@ -223,7 +228,7 @@ def test_a_scoring_rule_a_layer_can_run_builds() -> None:
 @pytest.mark.parametrize(
     ("attributes", "said", "advice"),
     [
-        ({"on_overflow": None}, "on_overflow is 'flag'", '`on_overflow = "drop"`'),
+        ({"on_overflow": "flag"}, "on_overflow is 'flag'", "Remove `on_overflow`"),
         (
             {"max_new_per_step": None},
             'selection is "top_k" with no max_new_per_step',
@@ -253,12 +258,12 @@ def test_a_scoring_rule_with_selection_all_needs_no_number() -> None:
     assert builds(scoring(selection="all", max_new_per_step=None))
 
 
-def test_the_layers_proposer_is_not_one_of_the_networks_own_rule() -> None:
+def test_a_layers_rule_is_not_the_networks_own() -> None:
     with pytest.raises(TypeError) as refused:
         network(network_grow=px.policies.Grow(conn=rule(max_new_per_level=1)))
     message = str(refused.value)
 
-    assert 'Net.grow.conn.proposer is "per_layer"' in message
+    assert "Net.grow.conn says `candidates`, as a layer's rule does" in message
     assert "Give the rule to that layer" in message
 
 
@@ -272,7 +277,7 @@ def faults(grow: Any) -> list[pxl.Fault]:
 
 
 def proposing(body: Any) -> Any:
-    return rule(propose=lambda self, u, layer, j, g, rng: body(u, layer, j, g, rng))
+    return rule(propose=lambda self, u, layer, j, g: body(u, layer, j, g, layer.rng(j)))
 
 
 def test_a_sound_rule_has_no_fault() -> None:

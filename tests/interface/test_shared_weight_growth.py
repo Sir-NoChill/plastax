@@ -31,12 +31,10 @@ HEAVY = sw.W > 0.15  # what `pruning.Heavier(0.15)` removes
 class Back:
     """Proposes every weight of the layer, the first of the kernel first, at zero."""
 
-    proposer = "per_layer"
     proposes = "weights"
-    proposals_per_proposer = WEIGHTS
-    on_overflow = "drop"
+    candidates = WEIGHTS
 
-    def propose(self, u: Any, layer: px.LayerView, j: Any, g: Any, rng: Any) -> Any:
+    def propose(self, u: Any, layer: px.LayerView, j: Any, g: Any) -> Any:
         return px.policies.WeightProposal(layer.weight(j), -j.astype(jnp.float32))
 
     def init(self, c: Any, cid: Any, g: Any) -> px.ConnWrite:
@@ -152,7 +150,7 @@ def test_the_best_free_weights_are_grown_up_to_the_cap() -> None:
 
 def test_a_weight_proposed_twice_in_a_step_is_grown_once() -> None:
     class Same(Back):
-        def propose(self, u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+        def propose(self, u: Any, layer: Any, j: Any, g: Any) -> Any:
             heavy = int(np.flatnonzero(HEAVY.reshape(-1))[0])
             return px.policies.WeightProposal(
                 layer.weight(jnp.int32(heavy)), jnp.float32(1.0)
@@ -165,7 +163,7 @@ def test_a_weight_proposed_twice_in_a_step_is_grown_once() -> None:
 
 def test_a_weight_that_is_not_the_layers_is_not_grown() -> None:
     class Elsewhere(Back):
-        def propose(self, u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+        def propose(self, u: Any, layer: Any, j: Any, g: Any) -> Any:
             # Past the end of the layer's weights, and before its start.
             other = jnp.where(j % 2 == 0, WEIGHTS + j, -1 - j)
             return px.policies.WeightProposal(other, jnp.float32(1.0))
@@ -261,11 +259,10 @@ def test_a_scan_grows_what_the_same_steps_grow() -> None:
 class Pairs:
     """A layer's rule that proposes pairs of units."""
 
-    proposer = "per_layer"
-    proposals_per_proposer = 2
-    on_overflow = "drop"
+    candidates = 2
 
-    def propose(self, u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+    def propose(self, u: Any, layer: Any, j: Any, g: Any) -> Any:
+        rng = layer.rng(j)
         return px.policies.Proposal(
             layer.random_source(rng), layer.random_destination(rng), rng.uniform()
         )
@@ -289,7 +286,6 @@ def test_a_rule_that_proposes_pairs_is_refused_in_a_layer_that_shares() -> None:
 
 def test_a_rule_that_scores_is_refused_in_a_layer_that_shares() -> None:
     class Scores:
-        on_overflow = "drop"
         max_new_per_step = 1
 
         def score(self, u: Any, src: Any, dst: Any, g: Any) -> Any:
@@ -339,7 +335,8 @@ def test_a_layer_is_pruned_and_grown_by_the_weight_or_by_the_use() -> None:
 
 def test_a_rule_that_returns_a_pair_for_a_weight_is_a_fault() -> None:
     class Wrong(Back):
-        def propose(self, u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+        def propose(self, u: Any, layer: Any, j: Any, g: Any) -> Any:
+            rng = layer.rng(j)
             return px.policies.Proposal(
                 layer.random_source(rng), layer.random_destination(rng), rng.uniform()
             )

@@ -397,7 +397,6 @@ def test_a_dense_layer_that_only_grows_is_masked_too() -> None:
 
 class ScoreAll(px.policies.ScoreAddConnPolicy):
     max_new_per_step = 2
-    on_overflow = "drop"
 
     def score(self, u: Any, src: Any, dst: Any, g: Any) -> Any:
         return jnp.float32(1.0)

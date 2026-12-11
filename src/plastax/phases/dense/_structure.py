@@ -22,7 +22,7 @@ from jaxtyping import Array, Float, Int32
 
 from plastax import dense
 from plastax._types import DEAD, UnitIdx
-from plastax.layers._growth import default_selection
+from plastax.layers._growth import default_selection, layer_candidates
 from plastax.layers._scope import DenseGrow
 from plastax.network import Network
 from plastax.phases._candidates import clamp_proposals, dedupe_step, propose_rngs
@@ -78,7 +78,7 @@ def _grow_dense[GS](
 ) -> tuple[Columns, Int32[Array, ""]]:
     """Grow one layer's connections back into the dead places of its block.
 
-    The layer's `propose` is called `proposals_per_proposer` times with a view
+    The layer's `propose` is called `candidates` times with a view
     of the layer. A candidate is kept when both its ends are the layer's and
     are live units, and its place among the block's weights is dead: a pair
     has one place, so a pair that is connected cannot be grown again, whether
@@ -106,15 +106,18 @@ def _grow_dense[GS](
     num_units = static.num_units
     u_view = UnitView(state.units)
     g = state.globals_
-    view = LayerView(scope.sources, scope.destinations)
-    number = int(rule.proposals_per_proposer)
     key = jnp.uint32(proposer_key(scope.path))
-    # The protocol types the per-unit `propose`; a layer's takes the view.
+    view = LayerView(
+        scope.sources,
+        scope.destinations,
+        _stream=lambda j: propose_rngs(static.seed, state.step, key, j),
+    )
+    number = layer_candidates(rule)
+    # The protocol types the network's `propose`; a layer's takes the view.
     propose: Callable[..., Any] = rule.propose
 
     def propose_one(j: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
-        rng = propose_rngs(static.seed, state.step, key, j)
-        src_, dst_, score_ = propose(u_view, view, j, g, rng)
+        src_, dst_, score_ = propose(u_view, view, j, g)
         return (
             jnp.asarray(src_, jnp.int32),
             jnp.asarray(dst_, jnp.int32),

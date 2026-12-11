@@ -33,6 +33,8 @@ from jaxtyping import Array, Bool, Int32
 # All units are in unit space, all connections in connection space
 UnitIdx = NewType("UnitIdx", Int32[Array, ""])
 ConnIdx = NewType("ConnIdx", Int32[Array, ""])
+# The number of one candidate among those a layer's growth rule proposes in a step
+ProposalIdx = NewType("ProposalIdx", Int32[Array, ""])
 Level = NewType("Level", int)  # for topological sort layer deps
 
 

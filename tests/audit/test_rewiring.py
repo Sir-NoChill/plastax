@@ -56,13 +56,11 @@ class EveryPair:
     are the pairs the layer does not have.
     """
 
-    proposer = "per_layer"
-    on_overflow = "drop"
     dedupe_live = True
-    proposals_per_proposer = 12
+    candidates = 12
     weight = 0.5
 
-    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None, rng: Any) -> Any:
+    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None) -> Any:
         return px.policies.Proposal(
             src=layer.source(j // layer.num_destinations),
             dst=layer.destination(j % layer.num_destinations),
@@ -78,8 +76,9 @@ class FirstTwo(EveryPair):
 
     dedupe_live = False
 
-    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None, rng: Any) -> Any:
-        pair = EveryPair.propose(self, u, layer, j, g, rng)
+    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None) -> Any:
+        layer.rng(j)
+        pair = EveryPair.propose(self, u, layer, j, g)
         return pair._replace(score=jnp.where(j < 2, 1.0, -jnp.inf).astype(f32))
 
 
@@ -87,9 +86,9 @@ class Elsewhere(EveryPair):
     """Proposes four pairs that are not the layer's."""
 
     dedupe_live = False
-    proposals_per_proposer = 4
+    candidates = 4
 
-    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None, rng: Any) -> Any:
+    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None) -> Any:
         # A unit of `first` as a destination, an input as a source, a unit that
         # does not exist, and a unit to itself.
         src = jnp.asarray([5, 0, 99, 9], jnp.int32)[j]
@@ -100,11 +99,10 @@ class Elsewhere(EveryPair):
 class AtRandom:
     """Proposes random pairs of the layer, whether the layer has them or not."""
 
-    proposer = "per_layer"
-    on_overflow = "drop"
-    proposals_per_proposer = 6
+    candidates = 6
 
-    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None, rng: Any) -> Any:
+    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None) -> Any:
+        rng = layer.rng(j)
         return px.policies.Proposal(
             layer.random_source(rng), layer.random_destination(rng), rng.uniform()
         )
@@ -120,7 +118,6 @@ class HighIds:
     ends is scored.
     """
 
-    on_overflow = "drop"
     selection = "top_k"
     max_new_per_step: int | None = 2
     dedupe_live = True
@@ -439,7 +436,7 @@ def test_what_is_drawn_is_the_seeds_and_each_layer_draws_apart() -> None:
 
     # One rule given to two layers: each layer's grown pairs, as positions among
     # its own sources and destinations. The same draws would give the same ones.
-    shared = variant(AtRandom, proposals_per_proposer=1)
+    shared = variant(AtRandom, candidates=1)
     both = Stepped(two_growing(shared, shared)).step(6)
     in_first = twice([(s, d - 5) for s, d in both.pairs("first")])
     in_middle = twice([(s - 5, d - 9) for s, d in both.pairs("middle")])
@@ -473,14 +470,13 @@ def test_growth_is_the_same_under(how: str) -> None:
 class Recorded:
     """A sound rule that keeps the view `propose` is given."""
 
-    proposer = "per_layer"
-    proposals_per_proposer = 4
-    on_overflow = "drop"
+    candidates = 4
 
     def __init__(self) -> None:
         self.views: list[px.LayerView] = []
 
-    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None, rng: Any) -> Any:
+    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None) -> Any:
+        rng = layer.rng(j)
         self.views.append(layer)
         return px.policies.Proposal(
             layer.random_source(rng), layer.random_destination(rng), rng.uniform()
@@ -602,11 +598,10 @@ def test_a_rewiring_layer_trains_the_same_beside_rows_and_beside_tensor_products
 class Regrow:
     """A layer's rule that proposes: random pairs of the layer's ends."""
 
-    proposer = "per_layer"
-    proposals_per_proposer = 4
-    on_overflow = "drop"
+    candidates = 4
 
-    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None, rng: Any) -> Any:
+    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None) -> Any:
+        rng = layer.rng(j)
         return px.policies.Proposal(
             src=layer.random_source(rng),
             dst=layer.random_destination(rng),
@@ -631,7 +626,9 @@ def given(base: type, **attributes: Any) -> Callable[[], Any]:
 
 def proposing(body: Callable[..., Any]) -> Any:
     """`Regrow` whose `propose` is `body(layer, rng)`."""
-    return variant(Regrow, propose=lambda self, u, layer, j, g, rng: body(layer, rng))
+    return variant(
+        Regrow, propose=lambda self, u, layer, j, g: body(layer, layer.rng(j))
+    )
 
 
 def a_rule_that_proposes_for_a_layer_given_to_the_network() -> None:
@@ -664,36 +661,31 @@ def sources_on_two_levels() -> None:
 CANNOT_RUN = r"(?s)Net has a growth rule on a layer that a layer cannot run\..*"
 REFUSED: list[tuple[str, Callable[[], Any], type[Exception], str]] = [
     (
-        "a_rule_with_no_proposer",
-        given(Regrow, proposer=None),
+        "a_rule_that_names_a_proposer",
+        given(Regrow, proposer="per_unit"),
         BuildError,
         CANNOT_RUN + r"middle\.weight  \(connections\).*Regrow\s+proposer is "
-        r"'per_unit'.*set `proposer = \"per_layer\"`.*px\.LayerView",
+        r"'per_unit'.*names no proposer.*px\.LayerView.*Remove `proposer`",
     ),
     (
-        "a_rule_that_proposes_for_the_whole_network",
-        given(Regrow, proposer="global"),
+        "a_propose_that_is_handed_its_random_numbers",
+        given(Regrow, propose=lambda self, u, layer, j, g, rng: None),
         BuildError,
-        r"Regrow\s+proposer is 'global'",
+        r"(?s)propose takes 5 arguments after self.*"
+        r"propose\(self, u, where, j, g\).*where\.rng\(j\)",
     ),
     (
-        "a_propose_that_does_not_take_the_layer",
-        given(Regrow, propose=lambda self, u, j, g, rng: None),
+        "a_rule_that_says_what_overflows",
+        given(Regrow, on_overflow="drop"),
         BuildError,
-        r"(?s)propose takes 4 arguments after self.*"
-        r"propose\(self, u, layer, j, g, rng\)",
+        r"(?s)Regrow\s+on_overflow is 'drop'.*drops what does not fit.*"
+        r"Remove `on_overflow`",
     ),
     (
-        "a_rule_that_does_not_say_what_overflows",
-        given(Regrow, on_overflow=None),
+        "a_count_under_its_old_name",
+        given(Regrow, candidates=None, proposals_per_proposer=4),
         BuildError,
-        r"(?s)Regrow\s+on_overflow is 'flag'.*set `on_overflow = \"drop\"`",
-    ),
-    (
-        "a_rule_that_raises_on_overflow",
-        given(Regrow, on_overflow="error"),
-        BuildError,
-        r"Regrow\s+on_overflow is 'error'",
+        r"(?s)Regrow\s+sets proposals_per_proposer.*as `candidates`",
     ),
     (
         "a_window_by_level",
@@ -716,9 +708,9 @@ REFUSED: list[tuple[str, Callable[[], Any], type[Exception], str]] = [
     ),
     (
         "no_proposals",
-        given(Regrow, proposals_per_proposer=0),
+        given(Regrow, candidates=0),
         BuildError,
-        "proposals_per_proposer is 0",
+        "candidates is 0",
     ),
     (
         "a_selection_that_does_not_exist",
@@ -763,10 +755,10 @@ REFUSED: list[tuple[str, Callable[[], Any], type[Exception], str]] = [
         "dedupe_live is 1, not a bool",
     ),
     (
-        "a_scoring_rule_that_does_not_say_what_overflows",
-        given(Scores, on_overflow=None),
+        "a_scoring_rule_that_says_what_overflows",
+        given(Scores, on_overflow="flag"),
         BuildError,
-        CANNOT_RUN + r"Scores\s+on_overflow is 'flag'.*`on_overflow = \"drop\"`",
+        CANNOT_RUN + r"Scores\s+on_overflow is 'flag'.*Remove `on_overflow`",
     ),
     (
         "a_scoring_rule_with_no_number_to_take",
@@ -803,7 +795,8 @@ REFUSED: list[tuple[str, Callable[[], Any], type[Exception], str]] = [
         "a_rule_that_proposes_for_a_layer_given_to_the_network",
         a_rule_that_proposes_for_a_layer_given_to_the_network,
         TypeError,
-        r"(?s)Net\.grow\.conn\.proposer is \"per_layer\".*Give the rule to that layer",
+        r"(?s)Net\.grow\.conn says `candidates`, as a layer's rule does.*"
+        r"px\.layers\.Pool",
     ),
     (
         "a_growing_layer_with_sources_on_two_levels",
@@ -835,7 +828,7 @@ def test_a_growth_rule_a_layer_cannot_run_is_refused_with_its_reason(
 def test_a_refusal_lists_every_problem_of_every_layer_once() -> None:
     bad = made(Regrow, on_overflow="flag", max_level_gap=2, direction="deeper")
     net = growing(
-        {"grow": px.policies.Grow(conn=bad)}, grow=made(Regrow, on_overflow=None)
+        {"grow": px.policies.Grow(conn=bad)}, grow=made(Regrow, on_overflow="flag")
     )
 
     with pytest.raises(BuildError) as refused:
@@ -846,7 +839,7 @@ def test_a_refusal_lists_every_problem_of_every_layer_once() -> None:
     assert message.count("middle.weight  (connections)") == 1
     assert message.count("on_overflow is 'flag'") == 2
     # What to do is said once for each kind of problem, not once for each layer.
-    assert message.count('set `on_overflow = "drop"`') == 1
+    assert message.count("Remove `on_overflow`.") == 1
     assert message.count("Remove the attribute.") == 1
 
 

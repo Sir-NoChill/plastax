@@ -1,7 +1,7 @@
 """Connection growth that belongs to one layer.
 
 A layer given a growth rule (`grow=` with a `ProposeAddConnPolicy` whose
-proposer is `"per_layer"`, or with a `ScoreAddConnPolicy`) grows connections
+that proposes, or a `ScoreAddConnPolicy`) grows connections
 from its own sources to its own destinations, into the free slots of its own
 run. A rule that proposes is asked for pairs; a rule that scores is given
 every pair of the layer's two ends. Each such layer is one
@@ -29,7 +29,11 @@ import numpy as np
 from jaxtyping import Array, Bool, Float, Int32
 
 from plastax._types import DEAD, LEVEL, WEIGHT_INDEX, ConnIdx, UnitIdx
-from plastax.layers._growth import default_selection, proposes_weights
+from plastax.layers._growth import (
+    default_selection,
+    layer_candidates,
+    proposes_weights,
+)
 from plastax.layers._scope import GrowScope
 from plastax.network import Network
 from plastax.phases import Phase, StepInputs
@@ -132,16 +136,20 @@ def _grow_scope[GS](
     u_view = UnitView(state.units)
     g = state.globals_
     level = state.units[LEVEL.name] if scope.by_level else None
-    view = LayerView(scope.sources, scope.destinations, _levels=level)
+    key = jnp.uint32(proposer_key(scope.path))
+    view = LayerView(
+        scope.sources,
+        scope.destinations,
+        _levels=level,
+        _stream=lambda j: propose_rngs(static.seed, state.step, key, j),
+    )
     if isinstance(rule, ProposeAddConnPolicy):
-        number = int(rule.proposals_per_proposer)
-        key = jnp.uint32(proposer_key(scope.path))
-        # The protocol types the per-unit `propose`; a layer's takes the view.
+        number = layer_candidates(rule)
+        # The protocol types the network's `propose`; a layer's takes the view.
         propose: Callable[..., Any] = rule.propose
 
         def propose_one(j: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
-            rng = propose_rngs(static.seed, state.step, key, j)
-            src_, dst_, score_ = propose(u_view, view, j, g, rng)
+            src_, dst_, score_ = propose(u_view, view, j, g)
             return (
                 jnp.asarray(src_, jnp.int32),
                 jnp.asarray(dst_, jnp.int32),
@@ -257,16 +265,20 @@ def _grow_weights[GS](
     rule = scope.policy
     assert scope.weights is not None  # a rule that proposes weights has them
     first, count = scope.weights
-    number = int(rule.proposals_per_proposer)
+    number = layer_candidates(rule)
     u_view = UnitView(state.units)
     g = state.globals_
-    view = LayerView(scope.sources, scope.destinations, scope.weights)
     key = jnp.uint32(proposer_key(scope.path))
+    view = LayerView(
+        scope.sources,
+        scope.destinations,
+        scope.weights,
+        _stream=lambda j: propose_rngs(static.seed, state.step, key, j),
+    )
     propose: Callable[..., Any] = rule.propose
 
     def propose_one(j: jax.Array) -> tuple[jax.Array, jax.Array]:
-        rng = propose_rngs(static.seed, state.step, key, j)
-        weight_, score_ = propose(u_view, view, j, g, rng)
+        weight_, score_ = propose(u_view, view, j, g)
         return jnp.asarray(weight_, jnp.int32), jnp.asarray(score_, jnp.float32)
 
     weight, score = jax.vmap(propose_one)(jnp.arange(number, dtype=jnp.int32))
@@ -341,7 +353,7 @@ def build_layer_growth_phase[GS](
     """Build the phase that grows connections inside each layer that has a rule.
 
     For each growth scope in turn: the layer's `propose` is called
-    `proposals_per_proposer` times with a view of the layer, or its `score` for
+    `candidates` times with a view of the layer, or its `score` for
     every pair of the layer's sources and destinations; a candidate
     outside the layer's two ends, with an end that is not a live unit, or (with
     `dedupe_live`) equal to a connection the layer has is vetoed; the rest are

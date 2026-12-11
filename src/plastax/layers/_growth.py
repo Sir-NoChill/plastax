@@ -2,7 +2,7 @@
 
 A layer given `grow=` grows connections from its own sources to its own
 destinations, into its own free slots. Its rule is a `ProposeAddConnPolicy`
-whose proposer is the layer (`proposer = "per_layer"`), or a
+that proposes for the layer, or a
 `ScoreAddConnPolicy`, which scores every pair of the layer's two ends. The
 attributes that place the network's growth by level have no meaning inside one
 layer, and one that would not be read is refused here, by name, when the
@@ -25,7 +25,6 @@ from plastax.policies import INHERIT, ProposeAddConnPolicy, ScoreAddConnPolicy
 from plastax.state import UnitRun
 from plastax.views import LayerView
 
-PER_LAYER = "per_layer"
 """The proposer of a layer's rule: `propose(self, u, layer, j, g, rng)`."""
 
 _WINDOW = ("max_level_gap", "direction", "allow_self_loops")
@@ -39,16 +38,21 @@ _ADVICE = {
         "ScoreAddConnPolicy (score, init), and not both."
     ),
     "proposer": (
-        "A layer's rule proposes for the layer as a whole: set `proposer = "
-        '"per_layer"` and write `propose(self, u, layer, j, g, rng)`, where '
-        "`layer` is a `px.LayerView` of the layer's sources and destinations. "
-        "The per-unit, per-connection and global proposers are for the "
-        "network's own rule."
+        "A rule given to a layer is that layer's, so it names no proposer. "
+        "Write `propose(self, u, where, j, g)`: `where` is a `px.LayerView` of "
+        "the layer's sources and destinations, `j` is the candidate's number, "
+        "and `where.rng(j)` gives its random numbers. A candidate for each "
+        "unit is written from `j`, as `where.destination(j // 4)`. Remove "
+        "`proposer`."
+    ),
+    "count": (
+        "A layer's rule says how many candidates it proposes in a step as "
+        "`candidates`, an int of at least 1. Remove `proposals_per_proposer`."
     ),
     "overflow": (
-        "A layer's growth fills the layer's own free slots and drops what does "
-        "not fit. Giving a full layer more slots is not built: set "
-        '`on_overflow = "drop"` on the rule.'
+        "A layer has the slots it was given (`capacity=`): its growth fills "
+        "the free ones and drops what does not fit, so there is nothing to "
+        "say. Remove `on_overflow`."
     ),
     "window": (
         "A layer's rule connects one of the layer's sources to one of its "
@@ -275,16 +279,30 @@ def proposes_per_layer(rule: object) -> bool:
         rule: What a layer was given as `grow=`.
 
     Returns:
-        True for a proposing rule whose proposer is the layer and whose
-        `propose` takes the five arguments, or any number of them.
+        True for a rule that proposes and does not score, names no proposer,
+        and whose `propose` takes the four arguments, or any number of them.
     """
     if not isinstance(rule, ProposeAddConnPolicy) or isinstance(
         rule, ScoreAddConnPolicy
     ):
         return False
-    if getattr(rule, "proposer", "per_unit") != PER_LAYER:
+    if hasattr(rule, "proposer"):
         return False
-    return _positional(rule.propose) in (5, None)
+    return _positional(rule.propose) in (4, None)
+
+
+def layer_candidates(rule: object) -> int:
+    """How many candidates a layer's proposing rule proposes in a step.
+
+    Args:
+        rule: A layer's rule, as `check_layer_growth` has passed it.
+
+    Returns:
+        Its `candidates`.
+    """
+    number: object = getattr(rule, "candidates", None)
+    assert isinstance(number, int)
+    return number
 
 
 def grows_per_layer(rule: object) -> bool:
@@ -331,18 +349,17 @@ def _said_of_proposing(rule: ProposeAddConnPolicy[Any]) -> list[tuple[str, str]]
         Each problem as what the rule says and the key of the advice for it.
     """
     found: list[tuple[str, str]] = []
-    proposer = getattr(rule, "proposer", "per_unit")
-    if proposer != PER_LAYER:
-        found.append((f"proposer is {proposer!r}", "proposer"))
-    else:
-        takes = _positional(rule.propose)
-        if takes is not None and takes != 5:
-            found.append((f"propose takes {takes} arguments after self", "proposer"))
-    number: object = getattr(rule, "proposals_per_proposer", None)
+    if hasattr(rule, "proposer"):
+        said: object = getattr(rule, "proposer", None)
+        found.append((f"proposer is {said!r}", "proposer"))
+    takes = _positional(rule.propose)
+    if takes is not None and takes != 4:
+        found.append((f"propose takes {takes} arguments after self", "proposer"))
+    if hasattr(rule, "proposals_per_proposer"):
+        found.append(("sets proposals_per_proposer", "count"))
+    number: object = getattr(rule, "candidates", None)
     if not _count(number):
-        found.append(
-            (f"proposals_per_proposer is {number!r}, not an int of at least 1", "value")
-        )
+        found.append((f"candidates is {number!r}, not an int of at least 1", "count"))
     return found
 
 
@@ -419,8 +436,8 @@ def _said(rule: object, block: ConnBlock) -> list[tuple[str, str]]:
         found += _said_of_proposing(rule)
     elif isinstance(rule, ScoreAddConnPolicy):
         found += _said_of_scoring(rule)
-    overflow = getattr(rule, "on_overflow", "flag")
-    if overflow != "drop":
+    if hasattr(rule, "on_overflow"):
+        overflow: object = getattr(rule, "on_overflow", None)
         found.append((f"on_overflow is {overflow!r}", "overflow"))
     found += [(f"sets {name}", "window") for name in _WINDOW if hasattr(rule, name)]
     found += [(f"sets {name}", "level") for name in _PER_LEVEL if hasattr(rule, name)]

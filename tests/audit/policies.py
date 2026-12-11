@@ -248,13 +248,12 @@ class Never(px.policies.PruneUnitPolicy):
 class RandomRegrow(px.policies.ProposeAddConnPolicy):
     """DeepR's regrowth: random pairs of the layer it does not have, at zero."""
 
-    proposer = "per_layer"
-    proposals_per_proposer = 8
-    on_overflow = "drop"
+    candidates = 8
     dedupe_live = True
     dedupe_step = True
 
-    def propose(self, u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+    def propose(self, u: Any, layer: Any, j: Any, g: Any) -> Any:
+        rng = layer.rng(j)
         return px.policies.Proposal(
             layer.random_source(rng), layer.random_destination(rng), rng.uniform()
         )
@@ -270,7 +269,6 @@ class Scores:
     it attribute by attribute.
     """
 
-    on_overflow = "drop"
     max_new_per_step = 2
 
     def score(self, u: Any, src: Any, dst: Any, g: Any) -> Any:

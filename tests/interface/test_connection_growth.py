@@ -58,11 +58,9 @@ class OriginalFromNegativeSource(px.policies.PruneConnPolicy[px.Globals]):
 class Refill(px.policies.ProposeAddConnPolicy[px.Globals]):
     """Proposes random connections inside its layer."""
 
-    proposer = px.Proposer.PER_LAYER
-    proposals_per_proposer: int = 64
+    candidates: int = 64
     dedupe_live = True
     dedupe_step = True
-    on_overflow = px.Overflow.DROP
 
     def propose(
         self, u: px.UnitView, layer: px.LayerView, j: px.ProposalIdx, g: px.Globals
@@ -86,7 +84,7 @@ def rewired(*, proposals: int = 64, update: Any = None) -> dict[str, Any]:
     return {
         "update": None if update is None else p.Update(conn=update),
         "prune": p.Prune(conn=OriginalFromNegativeSource()),
-        "grow": p.Grow(conn=Refill(proposals_per_proposer=proposals)),
+        "grow": p.Grow(conn=Refill(candidates=proposals)),
     }
 
 
@@ -214,7 +212,7 @@ class LoudUnitsToTarget(px.policies.ProposeAddConnPolicy[px.Globals]):
     """Every unit whose activation is above 5 proposes a connection to one unit."""
 
     proposer = px.Proposer.PER_UNIT
-    proposals_per_proposer = 1
+    candidates = 1
     max_level_gap = 8
     dedupe_live = True
     target: px.UnitRef

@@ -62,13 +62,11 @@ class EveryPair:
     have, so a step fills as many free slots as there are absent pairs.
     """
 
-    proposer = "per_layer"
-    on_overflow = "drop"
     dedupe_live = True
-    proposals_per_proposer = 12
+    candidates = 12
     weight = 0.5
 
-    def propose(self, u: Any, layer: px.LayerView, j: Any, g: Any, rng: Any) -> Any:
+    def propose(self, u: Any, layer: px.LayerView, j: Any, g: Any) -> Any:
         return px.policies.Proposal(
             src=layer.source(j // layer.num_destinations),
             dst=layer.destination(j % layer.num_destinations),
@@ -82,11 +80,10 @@ class EveryPair:
 class AtRandom:
     """Proposes random pairs of the layer: the rule the plan writes for DeepR."""
 
-    proposer = "per_layer"
-    on_overflow = "drop"
-    proposals_per_proposer = 6
+    candidates = 6
 
-    def propose(self, u: Any, layer: px.LayerView, j: Any, g: Any, rng: Any) -> Any:
+    def propose(self, u: Any, layer: px.LayerView, j: Any, g: Any) -> Any:
+        rng = layer.rng(j)
         return px.policies.Proposal(
             layer.random_source(rng), layer.random_destination(rng), rng.uniform()
         )
@@ -241,7 +238,7 @@ def test_with_dedupe_live_no_pair_is_in_the_layer_twice() -> None:
 
 
 def test_without_dedupe_live_a_pair_may_be_grown_again() -> None:
-    always = rule(EveryPair, dedupe_live=False, proposals_per_proposer=1)
+    always = rule(EveryPair, dedupe_live=False, candidates=1)
     built = Built(network(three_layers(grow=grow(always), capacity=20))).step(2)
 
     assert built.grown == [1, 1]
@@ -295,9 +292,9 @@ def test_a_layer_grows_up_to_its_capacity_and_then_drops() -> None:
 def test_a_proposal_outside_the_layer_is_not_grown() -> None:
     class Elsewhere(EveryPair):
         dedupe_live = False
-        proposals_per_proposer = 4
+        candidates = 4
 
-        def propose(self, u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+        def propose(self, u: Any, layer: Any, j: Any, g: Any) -> Any:
             # A unit of `first` as a destination, an input as a source, a unit
             # that does not exist, and a unit to itself.
             src = jnp.asarray([5, 0, 99, 9], jnp.int32)[j]
@@ -313,8 +310,9 @@ def test_a_score_of_minus_infinity_is_a_veto() -> None:
     class Vetoed(EveryPair):
         dedupe_live = False
 
-        def propose(self, u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
-            pair = EveryPair.propose(self, u, layer, j, g, rng)
+        def propose(self, u: Any, layer: Any, j: Any, g: Any) -> Any:
+            layer.rng(j)
+            pair = EveryPair.propose(self, u, layer, j, g)
             score = jnp.where(j < 2, jnp.float32(1.0), jnp.float32(-jnp.inf))
             return pair._replace(score=score)
 
@@ -396,7 +394,7 @@ def test_one_rule_on_two_layers_draws_for_each_layer_apart() -> None:
     assert proposer_key(("first", "weight")) != proposer_key(("middle", "weight"))
     assert proposer_key(("first", "weight")) == proposer_key(("first", "weight"))
 
-    shared = rule(AtRandom, proposals_per_proposer=1)
+    shared = rule(AtRandom, candidates=1)
     built = Built(two_growing(shared, shared)).step(6)
     # Each layer's grown pairs, as positions among its own sources and
     # destinations: the same draws would give the same positions.
@@ -490,7 +488,6 @@ def test_ids_with_gaps_have_only_themselves_as_members() -> None:
 class HighIds:
     """Scores a pair by its ids, the highest source first, then the destination."""
 
-    on_overflow = "drop"
     selection = "top_k"
     max_new_per_step = 2
     dedupe_live = True

@@ -407,11 +407,9 @@ class ProposeAddConnPolicy[GS](Protocol):
       step proposes and commits exactly what a single-device step does. A
       unit with no live connections proposes nothing.
     - ``"global"``: one proposer; `propose(u, j, g, rng)`. Order index ``j``.
-    - ``"per_layer"``: the rule of one layer, given to it as ``grow=``, and
-      not a proposer of the network's own rule. The layer is the one
-      proposer; `propose(u, layer, j, g, rng)` with `layer` a
-      `plastax.LayerView` of the layer's sources and destinations. See "On a
-      layer" below.
+
+    A rule given to a layer as ``grow=`` names no proposer: see "On a layer"
+    below.
 
     Each proposal site receives its own counter-based `Rng`
     (see `plastax.rng`), keyed by the network seed, the step counter, the
@@ -439,10 +437,15 @@ class ProposeAddConnPolicy[GS](Protocol):
 
     **On a layer.** A rule given to a layer connects one of the layer's
     sources to one of its destinations, and what it grows is stored in the
-    layer's own free slots. Its ``proposer`` is ``"per_layer"`` and its
-    ``on_overflow`` is ``"drop"``: what does not fit in the layer's free slots
-    is discarded and no overflow is flagged. It reads
-    ``proposals_per_proposer``, ``dedupe_live``, ``dedupe_step``,
+    layer's own free slots. It names no ``proposer`` and no ``on_overflow``:
+    the rule is the layer's, and what does not fit in the layer's free slots
+    is discarded with no overflow flagged. Its `propose` is
+    `propose(self, u, where, j, g)`, called ``candidates`` times a step (an
+    int of at least 1), with `where` a `plastax.LayerView` of the layer's
+    sources and destinations and `j` the candidate's number
+    (`plastax.ProposalIdx`); `where.rng(j)` gives the candidate's random
+    numbers. A candidate for each unit is written from `j`, as
+    `where.destination(j // 4)`. It reads ``dedupe_live``, ``dedupe_step``,
     ``selection`` (default ``"all"``; ``"top_k"`` takes its number from
     ``max_new_per_step``), ``threshold``, ``max_new_per_step``, ``trigger``
     and ``when``. The attributes that place growth by level
@@ -475,12 +478,11 @@ class ProposeAddConnPolicy[GS](Protocol):
     ``trigger`` and ``on_overflow`` are the same rule attributes
     `ScoreAddConnPolicy` documents; proposals feed the same pipeline.
 
-    Attributes:
-        proposals_per_proposer: how many proposals each proposing site emits
-            per step, a static int >= 1 (required).
+    ``proposals_per_proposer`` is how many proposals each proposing site of
+    the network's own rule emits per step, a static int >= 1 (required
+    there). It is read from the rule and is not a member of this protocol: a
+    layer's rule says ``candidates`` in its place.
     """
-
-    proposals_per_proposer: int
 
     def propose(
         self,

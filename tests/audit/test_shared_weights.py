@@ -97,12 +97,10 @@ class SignCrossed:
 class Back:
     """Proposes every weight of the layer, the first of the kernel first, at zero."""
 
-    proposer = "per_layer"
     proposes = "weights"
-    proposals_per_proposer = D_OUT * D_IN
-    on_overflow = "drop"
+    candidates = D_OUT * D_IN
 
-    def propose(self, u: Any, layer: px.LayerView, j: Any, g: Any, rng: Any) -> Any:
+    def propose(self, u: Any, layer: px.LayerView, j: Any, g: Any) -> Any:
         return px.policies.WeightProposal(layer.weight(j), -j.astype(jnp.float32))
 
     def init(self, c: Any, cid: Any, g: Any) -> px.ConnWrite:
@@ -116,7 +114,7 @@ class OneAStep(Back):
 class TheSameWeight(Back):
     """Every proposal of a step names the first heavy weight."""
 
-    def propose(self, u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+    def propose(self, u: Any, layer: Any, j: Any, g: Any) -> Any:
         heavy = int(np.flatnonzero(HEAVY.reshape(-1))[0])
         return px.policies.WeightProposal(
             layer.weight(jnp.int32(heavy)), jnp.float32(1.0)
@@ -126,7 +124,7 @@ class TheSameWeight(Back):
 class NotTheLayers(Back):
     """Names weights past the end of the layer's, and before their start."""
 
-    def propose(self, u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+    def propose(self, u: Any, layer: Any, j: Any, g: Any) -> Any:
         other = jnp.where(j % 2 == 0, D_OUT * D_IN + j, -1 - j)
         return px.policies.WeightProposal(other, jnp.float32(1.0))
 
@@ -134,11 +132,10 @@ class NotTheLayers(Back):
 class Pairs:
     """A rule that proposes pairs of units, as a layer that shares nothing takes."""
 
-    proposer = "per_layer"
-    proposals_per_proposer = 2
-    on_overflow = "drop"
+    candidates = 2
 
-    def propose(self, u: Any, layer: Any, j: Any, g: Any, rng: Any) -> Any:
+    def propose(self, u: Any, layer: Any, j: Any, g: Any) -> Any:
+        rng = layer.rng(j)
         return px.policies.Proposal(
             layer.random_source(rng), layer.random_destination(rng), rng.uniform()
         )

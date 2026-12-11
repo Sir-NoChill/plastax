@@ -122,7 +122,7 @@ These are design decisions already made. Violating one is a failed change
 | `optim/` | `optim` | Optimizer *bundles*: `sgd`, `momentum`, `adam`, `adamw`, `rmsprop`. Each = `conn_fields` and `unit_fields` (`opt/…` columns) + `update()`, an `Update` pair whose `conn` half is a `step` over the shared `GradientContribution(grad, input)`. |
 | `inspect.py` | `inspect` | Reading state back out of a built network, host-side, numpy in and out: `connections` (`.src`/`.dst`/`.field`), `unit_field`, `unit_ids`, `sources`, `destinations`, `num_units`, `num_connections`. Takes a `Driver`, a `(static, state)` pair or a bare `NetworkState`. |
 
-**Public API stability boundary** = `src/plastax/__init__.py`'s `__all__` (50
+**Public API stability boundary** = `src/plastax/__init__.py`'s `__all__` (51
 names). Breaking any of them is a `type(scope)!:` change with a
 `BREAKING CHANGE:` footer and a changelog entry (`docs/changelog.md`).
 Names reachable only via submodule import (`plastax.topo.*`, `plastax.shard.*`,

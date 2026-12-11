@@ -33,12 +33,10 @@ ALL_PAIRS = [(src, dst) for src in range(4) for dst in range(7, 9)]
 class EveryPair:
     """Proposes each pair of the layer once, the first pairs first."""
 
-    proposer = "per_layer"
-    on_overflow = "drop"
     dedupe_live = True
-    proposals_per_proposer = 8
+    candidates = 8
 
-    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None, rng: Any) -> Any:
+    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None) -> Any:
         return px.policies.Proposal(
             src=layer.source(j // layer.num_destinations),
             dst=layer.destination(j % layer.num_destinations),
@@ -172,16 +170,17 @@ DEEPER = sorted(
 class EveryPoolPair(EveryPair):
     """Each of the pool's 7 sources with each of its 5 destinations."""
 
-    proposals_per_proposer = 35
+    candidates = 35
 
 
 class AtRandom(EveryPair):
     """Pairs the pool may hold, drawn at random."""
 
-    proposals_per_proposer = 64
+    candidates = 64
     dedupe_step = True
 
-    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None, rng: Any) -> Any:
+    def propose(self, u: Any, layer: px.LayerView, j: Any, g: None) -> Any:
+        rng = layer.rng(j)
         src, dst = layer.random_pair(rng)
         return px.policies.Proposal(src=src, dst=dst, score=rng.uniform())
 

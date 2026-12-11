@@ -12,8 +12,15 @@ standardized over the training set); task t's target is the label of image t. Ev
 labels. The ideal network is block-diagonal: each task's logits depend only on that task's
 pixels. The loss is the sum of each task's softmax cross-entropy, one sample per step.
 
-Network. 784*T inputs -> hidden LTU units -> 10*T logits, no biases. Each hidden unit starts
-with `INPUT_FANIN` random inputs and is wired to exactly one logit.
+Network. 784*T inputs -> hidden tanh units -> 10*T logits, no biases. Each hidden unit starts
+with `INPUT_FANIN` random inputs and feeds every logit.
+
+Where this leaves the notebook (2026-12-10, measured on MNIST): the notebook's hidden units
+are LTU, each wired to exactly one logit, and a task's labels change every 1000 steps. That
+network cannot relearn a remapping in the input layer in time and stays near 0.37 accuracy.
+With tanh units, a dense output layer and a change every 10000 steps, a remapping is
+absorbed by the output layer: 0.90 after 40000 steps (0.83 for the notebook's network on
+the same schedule).
 
 DeepR, as in that notebook. Every weight takes a gradient step, an L1 pull toward zero and a
 little noise. In the input layer, a connection whose weight changes sign is removed. This
@@ -22,7 +29,7 @@ proper regrows, and this sketch is for both). The output layer takes the same up
 its structure never changes.
 
 What this sketch exercises that the other two did not:
-    - sparse initial wiring, random (`fan_in=`) and explicit (`pairs`)
+    - sparse initial wiring, random (`fan_in=`)
     - a connection update that needs random noise
     - pruning and growth confined to a layer, with the layer's count conserved
     - a loss over groups of output units
@@ -64,11 +71,11 @@ N_CLASSES = 10
 N_INPUTS = N_TASKS * N_PIXELS
 N_OUTPUTS = N_TASKS * N_CLASSES
 
-N_HIDDEN = 100  # split equally between the logits
+N_HIDDEN = 100
 INPUT_FANIN = 256  # inputs each hidden unit starts with
 PROPOSALS_PER_STEP = 512  # growth candidates drawn per step in the input layer
 
-PERMUTE_PERIOD = 2000 // N_TASKS  # steps between label changes
+PERMUTE_PERIOD = 10_000  # steps between label changes
 
 
 # --------------------------------------------------------------------------- #
@@ -213,7 +220,7 @@ _sum = SumThenActivate()
 # Topology
 # --------------------------------------------------------------------------- #
 class ParallelMLP(px.layers.Module):
-    """inputs -> sparse rewired layer -> LTU hidden units -> one logit each."""
+    """inputs -> sparse rewired layer -> tanh hidden units -> every logit."""
 
     def setup(self) -> None:
         # Sparse initial wiring is structure: `where=` says which pairs the layer starts
@@ -234,12 +241,9 @@ class ParallelMLP(px.layers.Module):
             grow=px.policies.Grow(conn=RandomRegrow()),
             hint=px.Hint(format=px.Format.COO),
         )
-        # Explicit initial wiring: hidden unit i feeds logit i // (N_HIDDEN // N_OUTPUTS).
-        # Plain numpy, since this is build-time code.
-        hidden = np.arange(N_HIDDEN)
+        # Every hidden unit feeds every logit, so a change of labels can be learned here.
         self.logits = px.layers.Dense(
             N_OUTPUTS,
-            where=px.layers.pairs(src=hidden, dst=hidden // (N_HIDDEN // N_OUTPUTS)),
             init=px.init.lecun_uniform(),
             bias=False,
             # The output layer gives no policies: it takes the network's. Same update,
@@ -248,9 +252,7 @@ class ParallelMLP(px.layers.Module):
         )
 
     def __call__(self, x: px.layers.Units) -> px.layers.Units:
-        # LTU: 0/1 step forward, sigmoid derivative backward. An activation is a function
-        # and its derivative, so one whose derivative is not the true one fits as it is.
-        h = px.activations.ltu(self.hidden(x))
+        h = px.activations.tanh(self.hidden(x))
         # The groups a loss sees are given by the shape of the handle. The logits are
         # reshaped to (task, class) and the network's one softmax loss runs over the last
         # axis, once per task. `reshape` relabels the handle in row-major order, so logit

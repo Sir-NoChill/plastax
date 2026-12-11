@@ -98,6 +98,76 @@ def test_outputs_are_the_forward_pass_in_the_shape_the_topology_returned() -> No
 
 
 # --------------------------------------------------------------------------- #
+# A network that outgrows its storage
+# --------------------------------------------------------------------------- #
+WIDE1 = RNG.normal(size=(8, 8)).astype(f32)
+WIDE2 = RNG.normal(size=(2, 8)).astype(f32)
+
+
+class FromEveryInput:
+    """The network's own growth: each unit proposes a connection from each input.
+
+    Only one that leads deeper is taken, by at most two levels, and the hidden units
+    have theirs already. That leaves the 16 from an input to an output.
+    """
+
+    proposer = "per_unit"
+    proposals_per_proposer = 8
+    max_new_per_level = 64
+    max_level_gap = 2
+    direction = "deeper"
+    dedupe_live = True
+
+    def propose(
+        self, u: px.UnitView, i: px.UnitIdx, j: Any, g: Any, rng: Any
+    ) -> px.policies.Proposal:
+        return px.policies.Proposal(src=j, dst=i, score=rng.uniform())
+
+    def init(
+        self, u: px.UnitView, src: px.UnitIdx, dst: px.UnitIdx, g: Any
+    ) -> px.ConnWrite:
+        return px.ConnWrite.of((px.WEIGHT, 1.0))
+
+
+class Wide(pxl.Module):
+    """8 inputs, 8 hidden units, 2 outputs: 64 connections leave the inputs."""
+
+    def setup(self) -> None:
+        self.hidden = Dense(8, bias=False, init=init.array(WIDE1))
+        self.out = Dense(2, bias=False, init=init.array(WIDE2))
+
+    def __call__(self, x: Units) -> Units:
+        return self.out(self.hidden(x))
+
+
+class Outgrows(px.Network[None]):
+    """A network whose inputs' bucket is full, growing the 16 connections it lacks."""
+
+    topology = Wide()
+    input_shape = (8,)
+    forward = px.policies.Forward(conn=WeightedSum(), unit=Summed())
+    grow = px.policies.Grow(conn=FromEveryInput())
+    config = px.Config(capacity_align=1)
+
+
+def test_a_network_that_outgrows_a_bucket_keeps_running_through_the_driver() -> None:
+    x = RNG.normal(size=8).astype(f32)
+    driver = Outgrows.init(KEY)
+    # 64 is also the fewest slots a bucket is given, so this one starts full.
+    assert driver.static.level_capacities[0] == 64
+
+    for _ in range(4):
+        driver.step(inputs_of(x))
+    result = driver.step(inputs_of(x), outputs=True)
+
+    # Every input now reaches every output too, with weight 1.
+    assert px.inspect.num_connections(Outgrows, driver) == 64 + 16 + 16
+    assert driver.static.level_capacities[0] >= 80
+    expected = WIDE2 @ (WIDE1 @ x) + x.sum()
+    np.testing.assert_allclose(result.outputs, expected, rtol=1e-4)
+
+
+# --------------------------------------------------------------------------- #
 # Declared shapes
 # --------------------------------------------------------------------------- #
 W_IMAGE = RNG.normal(size=(2, 5, 4 * 4 * 3)).astype(f32)

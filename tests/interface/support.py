@@ -21,6 +21,7 @@ from collections.abc import Callable
 from typing import Any
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 import plastax as px
@@ -105,21 +106,25 @@ def network(model: Any, **attrs: Any) -> Any:
 # Running and reading state
 # --------------------------------------------------------------------------- #
 class Runner:
-    """One network instance: its state, its compiled step, and ways to read the
-    state.
-    """
+    """One network instance: the driver `init` returns, and ways to read its state."""
 
     def __init__(self, net: Any, *, globals: Any = None, seed: int = 0) -> None:
         self.net = net
-        extra = {} if globals is None else {"globals": globals}
-        self.state = net.init(jax.random.PRNGKey(seed), **extra)
-        self._step = px.make_step(net)
+        self.driver = net.init(jax.random.key(seed), globals=globals)
+
+    @property
+    def state(self) -> Any:
+        """The network's state after the last step."""
+        return self.driver.state
 
     def step(self, inputs: Any, targets: Any = None) -> Any:
-        """Run one full step, keep the new state, return the step's result."""
-        result = self._step(self.state, px.StepInputs(inputs=inputs, targets=targets))
-        self.state = result.state
-        return result
+        """Run one full step and return its `px.RunResult`, with its outputs."""
+        # `px.StepInputs` takes arrays on the device, and the tests write numpy.
+        given = px.StepInputs(
+            inputs=jnp.asarray(inputs),
+            targets=None if targets is None else jnp.asarray(targets),
+        )
+        return self.driver.step(given, outputs=True)
 
     def predict(self, inputs: Any, *, keep: bool = False) -> Any:
         """Run the forward policies only. Keeps what they wrote only when `keep`."""
@@ -137,7 +142,7 @@ class Runner:
         `ref` is a `px.UnitsRef`, a `px.UnitRef` or a `px.Input`. With `ref=None` the
         result is the field over every live unit, in unit order.
         """
-        return np.asarray(px.inspect.unit_field(self.net, self.state, field, ref))
+        return np.asarray(px.inspect.unit_field(self.net, self.driver, field, ref))
 
     def unit_ids(self, ref: Any) -> np.ndarray:
         """The indices of the units `ref` names, in the shape of their handle."""
@@ -145,7 +150,7 @@ class Runner:
 
     def conns(self, layer: Any = None) -> Any:
         """The live connections of `layer`, or of the whole network when it is None."""
-        return px.inspect.connections(self.net, self.state, layer)
+        return px.inspect.connections(self.net, self.driver, layer)
 
     def conn_field(self, layer: Any, field: Any) -> np.ndarray:
         """A connection field over the live connections of `layer`."""
@@ -174,8 +179,8 @@ class Runner:
 
     def num_units(self) -> int:
         """How many units are alive."""
-        return int(px.inspect.num_units(self.net, self.state))
+        return int(px.inspect.num_units(self.net, self.driver))
 
     def num_connections(self) -> int:
         """How many connections are alive, over the whole network."""
-        return int(px.inspect.num_connections(self.net, self.state))
+        return int(px.inspect.num_connections(self.net, self.driver))

@@ -10,6 +10,30 @@ HERE = pathlib.Path(__file__).resolve().parent
 # The test files of each feature under work, for `--smoke=<feature>`: a run short
 # enough to repeat after every change. Add a feature when work on it starts.
 SMOKE: dict[str, tuple[str, ...]] = {
+    # The driver `init` returns, and every file that runs through `support.Runner`.
+    "network-runner": (
+        "test_network_init.py",
+        "test_accumulators.py",
+        "test_backward.py",
+        "test_build_errors.py",
+        "test_connection_growth.py",
+        "test_connection_pruning.py",
+        "test_deepr.py",
+        "test_fields.py",
+        "test_forward.py",
+        "test_globals.py",
+        "test_handle_notation.py",
+        "test_imprinting.py",
+        "test_initial_values.py",
+        "test_inputs_and_references.py",
+        "test_losses_and_outputs.py",
+        "test_pooling.py",
+        "test_rng.py",
+        "test_running.py",
+        "test_topology.py",
+        "test_unit_lifecycle.py",
+        "test_update_and_shared_weights.py",
+    ),
     "layer-growth": (
         "test_layer_view.py",
         "test_layer_growth_rules.py",
